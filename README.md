@@ -18,11 +18,15 @@ The installer:
 
 1. Works out what is missing (`pacman -T`) and installs only that: prerequisites, everything in `packages/pacman.txt` and `packages/dev.txt`, `yay` (built from the AUR if no helper exists), then `packages/aur.txt` (Zen browser, Nordic GTK theme). If a package fails, it retries one at a time so a single bad name can't block the rest.
 2. Installs oh-my-zsh and makes zsh your login shell.
-3. Symlinks everything into place. Any existing config it would replace is moved to `~/.local/state/forge/backups/<timestamp>/`. Nothing is deleted.
+3. Copies everything into the system: tools go to `~/.local/bin`, configs to `~/.config` (ordinary files, not symlinks), and profiles, wallpapers and defaults to `~/.local/share/forge`. Any existing file it would replace that differs is moved to `~/.local/state/forge/backups/<timestamp>/`. Nothing is deleted.
 4. Activates the **concrete** profile, enables the systemd user timer and applies the GTK and icon theme.
 5. Runs `forge doctor --fix` as a last check, then offers to start Hyprland. After that, logging in on tty1 starts Hyprland automatically (opt out: `touch ~/.config/forge/no-autostart`).
 
-Re-running it is safe. Options: `--profile NAME`, `--no-packages`, `--no-dev`, `--no-shell`, `--yes`.
+**The clone is disposable.** Once the installer finishes, nothing refers back to it, so `rm -rf ~/HyprRattle` is safe. To update, clone again and re-run `install.sh`: the tools and stored profiles are refreshed, and your current configs are backed up before the new ones go in.
+
+Options: `--profile NAME`, `--no-packages`, `--no-dev`, `--no-shell`, `--yes`.
+
+To remove HyprRattle, run `forge uninstall`. It removes the tools, the store and the timer; your configs in `~/.config` stay as they are.
 
 > The keyboard layout is Spanish (`kb_layout = "es"`). To change it without touching the repo, create `~/.config/forge/local.lua` containing `hl.config({ input = { kb_layout = "us" } })`.
 
@@ -47,8 +51,8 @@ Re-running it is safe. Options: `--profile NAME`, `--no-packages`, `--no-dev`, `
 ```
 HyprRattle/
 ├── install.sh            fresh-Arch bootstrap (packages → shell → links → profile)
-├── forge                 CLI: profiles, links, backups, dependency doctor
-├── bin/                  the tools (linked into ~/.local/bin)
+├── forge                 CLI: install/uninstall, profiles, backups, dependency doctor
+├── bin/                  the tools (installed into ~/.local/bin)
 │   ├── forge-desk          desktop telemetry (Python, GTK3 layer-shell)
 │   ├── forge-displays      monitor layout GUI → ~/.config/forge/monitors.lua
 │   ├── forge-update        check / run upgrades, writes ~/.cache/forge/updates.json
@@ -67,7 +71,17 @@ HyprRattle/
 
 How the pieces fit together:
 
-- **Profiles are symlinks.** `forge switch <name>` points `~/.config/{hypr,waybar,kitty,rofi,mako}` at `profiles/<name>/`, then restarts the daemons listed in that profile's `SESSION` file. Edits made in `~/.config` land in the repo, ready to commit.
+- **Installed, not linked.** `install.sh` runs `forge install <checkout>`, which copies the repo into the system:
+
+  ```
+  ~/.local/bin/          forge, forge-desk, forge-displays, forge-update, forge-year, forge-power
+  ~/.local/share/forge/  profiles/, common/, wallpapers/, systemd/, packages/ (the "store")
+  ~/.config/…            live configs: hypr, waybar, kitty, rofi, mako, nvim, btop, lazygit, gtk
+  ~/.zshrc, ~/.zprofile
+  ~/.config/systemd/user/forge-year.{service,timer}
+  ```
+- **Profiles live in the store.** `forge switch <name>` first saves your live `~/.config/{hypr,waybar,kitty,rofi,mako}` back into the current profile (so edits are never lost), copies the new profile in, and restarts the daemons listed in its `SESSION` file.
+- **Getting your edits back into git:** `forge export ~/somewhere` writes the store, plus your live edits, out as a repo-shaped tree.
 - **Machine-specific state stays outside the repo**, in `~/.config/forge/`:
   - `monitors.lua` is written by forge-displays.
   - `desk.json` holds dashboard settings.
@@ -82,6 +96,8 @@ How the pieces fit together:
 forge status              # active profile, what is linked where
 forge switch legacy       # flip profiles live
 forge snapshot experiment # freeze whatever is live into a new profile
+forge export ~/hr-export  # store + live edits as a repo-shaped tree
+forge uninstall           # remove tools, store, timer (configs stay)
 forge doctor --fix        # find and install missing dependencies
 forge-year                # 2026  ████████████████████████████████████░░░░   90.65%  day 331/365
 wallpapers/generate.py --seed 42 --width 3840 --height 2160   # a new wallpaper

@@ -10,8 +10,10 @@
 #   --no-shell       don't install oh-my-zsh / change login shell
 #   --yes            don't ask for confirmation
 #
-# Safe to re-run: packages use --needed, existing configs are moved to
-# ~/.local/state/forge/backups/<timestamp>/ (never deleted).
+# Everything is copied into the system (~/.local/bin, ~/.config,
+# ~/.local/share/forge), so this checkout can be deleted afterwards.
+# Re-run from a newer checkout to update. Existing files that differ are
+# moved to ~/.local/state/forge/backups/<timestamp>/ (never deleted).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -28,7 +30,7 @@ while (($#)); do
     --no-dev) DEV=0 ;;
     --no-shell) SHELL_SETUP=0 ;;
     -y|--yes) YES=1 ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -135,12 +137,12 @@ if [[ $SHELL_SETUP == 1 ]]; then
   fi
 fi
 
-# ── links & profile ─────────────────────────────────────────────────
-step "linking tools and shared configs"
-"$REPO/forge" link
+# ── install into the system & activate profile ─────────────────────
+step "installing tools, store and shared configs"
+"$REPO/forge" install "$REPO"
 
 step "activating profile '$PROFILE'"
-"$REPO/forge" switch "$PROFILE"
+"$HOME/.local/bin/forge" switch --fresh "$PROFILE"
 
 # GTK 4 / libadwaita apps read the theme through these css links
 if [[ -d /usr/share/themes/Nordic/gtk-4.0 ]]; then
@@ -167,9 +169,9 @@ fi
 step "health check"
 if [[ $PACKAGES == 1 ]]; then
   # last line of defence: anything a forge tool needs but is still missing
-  "$REPO/forge" doctor --fix || true
+  "$HOME/.local/bin/forge" doctor --fix || true
 else
-  "$REPO/forge" doctor || true
+  "$HOME/.local/bin/forge" doctor || true
 fi
 if ((${#FAILED[@]})); then
   printf '%s▌ could not install: %s%s\n' "$o" "${FAILED[*]}" "$z"
@@ -182,6 +184,8 @@ ${t}${b}done.${z}
   • SUPER+SHIFT+P  arrange monitors        SUPER+D  peek the desk
   • SUPER+U        run system upgrade      SUPER+R  launcher
   • ${b}forge switch legacy${z} / ${b}forge switch ${PROFILE}${z} to flip profiles
+  • this checkout is no longer needed — everything lives in ~/.local and ~/.config.
+    ${b}rm -rf $REPO${z} is safe. To update later: clone again and re-run install.sh.
 EOF
 
 # From a bare TTY: offer to go straight into the desktop.
