@@ -313,11 +313,27 @@ class Layout(Gtk.DrawingArea):
                 cr.set_source_rgb(0.06, 0.08, 0.09)
                 cr.select_font_face("JetBrains Mono", 0, 1)
                 cr.set_font_size(10)
-                cr.move_to(x + rw - 54, y + 22)
+                be = cr.text_extents("DESK")
+                cr.move_to(x + rw - 36 - be.width / 2 - be.x_bearing,
+                           y + 18 - (be.y_bearing + be.height / 2))
                 cr.show_text("DESK")
             # info block, centred on the tile; lines drop from the bottom
             # when the tile is too small to hold them all
-            top = 22 if rh > 90 else 0  # same strip on every tile keeps them aligned
+            # header strip: name top-left, level with the DESK badge
+            name_size = max(12, min(17, rw / 13))
+            cr.select_font_face("JetBrains Mono", 0, 1)
+            cr.set_font_size(name_size)
+            ext = cr.text_extents(o.name)
+            badge = 62 if o.name == self.win.desk_monitor and rw > 80 else 0
+            room = rw - 24 - badge
+            if ext.width > room > 0:
+                cr.set_font_size(name_size * room / ext.width)
+                ext = cr.text_extents(o.name)
+            cr.set_source_rgb(0.92, 0.95, 0.96) if o.enabled else cr.set_source_rgb(0.45, 0.5, 0.52)
+            cr.move_to(x + 12 - ext.x_bearing, y + 18 - (ext.y_bearing + ext.height / 2))
+            cr.show_text(o.name)
+            # info block, centred in the space below the header
+            top = 34
             self.draw_info(cr, o, x, y + top, rw, rh - top)
         return False
 
@@ -325,19 +341,19 @@ class Layout(Gtk.DrawingArea):
         def clamp(v, lo, hi):
             return max(lo, min(hi, v))
         on = o.enabled
-        lines = [(o.name, clamp(rw / 7, 15, 26), 1, (0.92, 0.95, 0.96) if on else (0.45, 0.5, 0.52))]
+        lines = []
         if not on:
             lines.append(("DISABLED", clamp(rw / 13, 12, 16), 1, (0.82, 0.53, 0.44)))
         else:
             w, h, hz = o.mode or (0, 0, 0)
-            body = clamp(rw / 11, 13, 20)
             small = clamp(rw / 15, 12, 15)
             lines += [
-                (f"{w} × {h}", body, 0, (0.84, 0.89, 0.9)),
+                (f"{w} × {h}", clamp(rw / 9, 14, 22), 1, (0.88, 0.92, 0.93)),
                 (f"{hz:.0f} Hz  ·  {o.scale:g}×", small, 0, (0.45, 0.68, 0.75)),
                 (f"pos {o.x}, {o.y}", small, 0, (0.55, 0.62, 0.64)),
             ]
         gap = 6
+        total = 0
         while lines:
             total = sum(sz for _, sz, _, _ in lines) + gap * (len(lines) - 1)
             if total <= rh - 20 or len(lines) == 1:
