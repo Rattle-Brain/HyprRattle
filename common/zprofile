@@ -1,7 +1,9 @@
 # HyprRattle — start Hyprland automatically after logging in on tty1.
-# Does nothing inside a running graphical session or when a display manager
-# is in use. Opt out: touch ~/.config/forge/no-autostart
+# Only on a real console login: SDDM's session script also runs a login
+# shell, and must keep the session picked on the login screen.
+# Opt out: touch ~/.config/forge/no-autostart
 if [[ -z "$WAYLAND_DISPLAY" && -z "$DISPLAY" && "${XDG_VTNR:-0}" == 1 \
+      && "${XDG_SESSION_TYPE:-tty}" == tty \
       && ! -e "$HOME/.config/forge/no-autostart" ]]; then
   if command -v start-hyprland >/dev/null; then
     exec start-hyprland

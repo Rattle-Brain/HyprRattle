@@ -8,6 +8,7 @@
 #   --no-packages    skip pacman / AUR installation
 #   --no-dev         skip optional dev toolchains (packages/dev.txt)
 #   --no-shell       don't install oh-my-zsh / change login shell
+#   --no-greeter     don't install / theme the SDDM login screen
 #   --yes            don't ask for confirmation
 #
 # Everything is copied into the system (~/.local/bin, ~/.config,
@@ -21,6 +22,7 @@ PROFILE=concrete
 PACKAGES=1
 DEV=1
 SHELL_SETUP=1
+GREETER=1
 YES=0
 
 while (($#)); do
@@ -29,8 +31,9 @@ while (($#)); do
     --no-packages) PACKAGES=0 ;;
     --no-dev) DEV=0 ;;
     --no-shell) SHELL_SETUP=0 ;;
+    --no-greeter) GREETER=0 ;;
     -y|--yes) YES=1 ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -144,6 +147,18 @@ step "installing tools, store and shared configs"
 step "activating profile '$PROFILE'"
 "$HOME/.local/bin/forge" switch --fresh "$PROFILE"
 
+# SDDM login screen: installs SDDM if missing, themes it, makes it the display
+# manager (asks before replacing another one; --yes replaces it)
+if [[ $GREETER == 1 ]]; then
+  step "login screen (SDDM)"
+  if [[ $PACKAGES == 0 ]] && ! command -v sddm >/dev/null; then
+    note "SDDM not installed and --no-packages given — skipped (later: forge greeter)"
+  else
+    gargs=(install); [[ $YES == 1 ]] && gargs+=(--yes)
+    "$HOME/.local/bin/forge" greeter "${gargs[@]}" || FAILED+=("SDDM login screen (retry: forge greeter)")
+  fi
+fi
+
 # GTK 4 / libadwaita apps read the theme through these css links
 if [[ -d /usr/share/themes/Nordic/gtk-4.0 ]]; then
   mkdir -p "$HOME/.config/gtk-4.0"
@@ -180,7 +195,8 @@ fi
 cat <<EOF
 
 ${t}${b}done.${z}
-  • on tty1 Hyprland now starts automatically after login (opt out: touch ~/.config/forge/no-autostart)
+  • the SDDM login screen appears at the next boot (picture: forge greeter avatar <image>)
+    without SDDM, Hyprland starts after a console login on tty1 (opt out: touch ~/.config/forge/no-autostart)
   • SUPER+SHIFT+P  arrange monitors        SUPER+D  peek the desk
   • SUPER+U        run system upgrade      SUPER+R  launcher
   • ${b}forge switch legacy${z} / ${b}forge switch ${PROFILE}${z} to flip profiles

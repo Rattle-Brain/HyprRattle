@@ -26,7 +26,8 @@ The installer:
 2. **Sets up the shell:** installs oh-my-zsh and makes zsh your login shell.
 3. **Copies everything into the system** (see [Where things live](#where-things-live)). Any existing file it would replace, if different, is first moved to `~/.local/state/forge/backups/<timestamp>/`. Nothing is deleted.
 4. **Activates the concrete profile:** enables the year-progress timer and applies the GTK theme, icons and dark mode.
-5. **Checks and starts:** runs `forge doctor --fix` to catch anything still missing, then offers to start Hyprland. From then on, logging in on tty1 starts Hyprland automatically.
+5. **Sets up the login screen:** installs SDDM if it is missing, applies the matching `forge-concrete` theme and makes SDDM the display manager. If another display manager (GDM, LightDM…) is enabled, it asks before replacing it (`--yes` replaces it without asking). See [Login screen](#login-screen).
+6. **Checks and starts:** runs `forge doctor --fix` to catch anything still missing, then offers to start Hyprland. From the next boot on, SDDM greets you.
 
 Options:
 
@@ -36,6 +37,7 @@ Options:
 | `--no-packages` | skip all package installation |
 | `--no-dev` | skip the optional toolchains in `packages/dev.txt` |
 | `--no-shell` | don't install oh-my-zsh or change the login shell |
+| `--no-greeter` | don't install or theme SDDM (Hyprland then starts after a console login on tty1) |
 | `--yes` | don't ask for confirmation |
 
 Running it from inside an existing Hyprland session also works; the desktop reloads live.
@@ -55,7 +57,7 @@ This refreshes the tools and the stored profiles. Your current configs are backe
 forge uninstall
 ```
 
-This removes the tools, the store (`~/.local/share/forge`) and the timer. Your configs in `~/.config` are left as they are, and backups stay in `~/.local/state/forge/backups/`. Packages are not removed.
+This removes the tools, the store (`~/.local/share/forge`), the timer and the SDDM theme (SDDM falls back to whatever theme it used before). Your configs in `~/.config` are left as they are, and backups stay in `~/.local/state/forge/backups/`. Packages are not removed.
 
 ## What you get
 
@@ -66,6 +68,7 @@ This removes the tools, the store (`~/.local/share/forge`) and the timer. Your c
 | **kitty** | Deep Abyssal palette as frosted glass, flat numbered tabs, cursor trail |
 | **rofi** | rounded glass launcher (`SUPER+R`) and power menu (`SUPER+Escape`) |
 | **mako, hyprlock, hypridle** | matching notifications, lock screen with year progress, idle dim, lock and suspend |
+| **SDDM** | login screen over a brutalist factory scene: a full-height frosted glass column with the clock, your picture and name, a hyprlock-style password field, session picker and suspend / reboot / power off |
 | **forge-desk** | telemetry on the wallpaper. Left: clock, CPU, memory, network (throughput, ping, link), storage. Right: pending updates and year progress. Hides as soon as a window opens on that workspace. |
 | **forge-displays** | GUI to arrange monitors: drag to place, pick mode, scale and rotation, apply live with a 15 s keep/revert timer (`SUPER+SHIFT+P`) |
 | **forge-update** | checks repo, AUR and flatpak updates at startup and every 2 h; one click to upgrade with live progress (`SUPER+U`) |
@@ -79,11 +82,14 @@ After installation:
 
 ```
 ~/.local/bin/                 forge, forge-desk, forge-displays, forge-update, forge-year, forge-power
-~/.local/share/forge/         the store: profiles/, common/, wallpapers/, systemd/, packages/
+~/.local/share/forge/         the store: profiles/, common/, wallpapers/, systemd/, packages/, sddm/
 ~/.config/hypr, waybar, kitty, rofi, mako      live configs of the active profile
 ~/.config/nvim, btop, lazygit, gtk-3.0, gtk-4.0, mimeapps.list
 ~/.zshrc, ~/.zprofile
 ~/.config/systemd/user/forge-year.{service,timer}
+/usr/share/sddm/themes/forge-concrete/       login screen theme + wallpaper copy   (forge greeter, sudo)
+/etc/sddm.conf.d/zz-forge.conf               selects it
+/var/lib/AccountsService/icons/$USER         your login picture (copy of ~/.face)
 
 ~/.config/forge/              per-machine settings (never overwritten)
     monitors.lua                written by forge-displays
@@ -96,6 +102,25 @@ After installation:
 ```
 
 The live configs are ordinary files: edit them as you would any dotfile.
+
+## Login screen
+
+The screen you log in on at boot is drawn by SDDM, the display manager, not by Hyprland. `forge greeter` (run by the installer) installs SDDM if needed, enables it, and applies `forge-concrete`. Its background is `wallpapers/factory.png`: the concrete style again, this time a kiln hall, twin smoking stacks and a cooling tower. A single frosted, mostly opaque glass column runs the full height of the screen down the middle. It holds the clock, the picture and name of the user about to log in, and the password field, drawn the way hyprlock draws it: square, a 2 px teal outline, square dots fading in as you type, orange on a wrong password, amber with Caps Lock on. The session and the power buttons sit at the foot of the column. With several users, arrows appear beside the picture (or press F2); F3 cycles sessions.
+
+**Your picture:** put an image at `~/.face` and run `forge greeter`, or run `forge greeter avatar ~/Pictures/me.png` (that copies it to `~/.face` for you). Any size and aspect ratio works; it is cropped to a circle. Without one, the first letter of your user name is shown instead.
+
+The greeter runs as the `sddm` user before anyone has logged in, so it cannot read your home directory. The theme, a copy of the wallpaper and your picture therefore go to system directories (see [Where things live](#where-things-live)), which is why the command needs `sudo`. The theme is selected by `/etc/sddm.conf.d/zz-forge.conf`. SDDM reads drop-ins in alphabetical order, so the `zz-` prefix overrides a drop-in left by a previous theme. A `[Theme] Current=` line in `/etc/sddm.conf` still wins, and `forge greeter` warns you if one is there.
+
+```sh
+forge greeter                 # install SDDM if needed, (re)apply the theme, enable SDDM
+forge greeter --yes           # same, replacing another display manager without asking
+forge greeter avatar <image>  # set your login picture
+forge greeter status
+forge greeter remove          # back to SDDM's previous theme (SDDM stays enabled)
+sddm-greeter-qt6 --test-mode --theme /usr/share/sddm/themes/forge-concrete   # preview in a window
+```
+
+Prefer no display manager? Install with `--no-greeter`, or run `sudo systemctl disable sddm` later. Logging in on the tty1 console then starts Hyprland automatically.
 
 ## Profiles
 
@@ -125,9 +150,9 @@ Switching first saves your live configs back into the current profile, so edits 
   { "monitor": "eDP-1", "margin": [40, 28], "ping_host": "1.1.1.1", "update_interval_min": 120 }
   ```
   The **monitor** for the desk can also be picked in the displays UI. Installing `speedtest-cli` adds a speed-test button to the network card.
-- **Wallpaper:** generate a new composition (written into the store; it appears the next time hyprpaper starts):
+- **Wallpaper:** generate a new composition (written into the store; it appears the next time hyprpaper starts). `--scene factory` makes a new login-screen background instead; apply it with `forge greeter`:
   ```sh
-  ~/.local/share/forge/wallpapers/generate.py --seed 42 --width 3840 --height 2160
+  ~/.local/share/forge/wallpapers/generate.py --scene concrete --seed 42 --width 3840 --height 2160
   ```
 
 ## Working on HyprRattle
@@ -141,8 +166,8 @@ Your desktop runs from the installed copies, not from the repo. There are two wa
 
 ```
 HyprRattle/
-├── install.sh            bootstrap: packages → shell → forge install → profile → doctor
-├── forge                 CLI: install, uninstall, switch, snapshot, export, status, doctor
+├── install.sh            bootstrap: packages → shell → forge install → profile → login screen → doctor
+├── forge                 CLI: install, uninstall, switch, snapshot, export, status, doctor, greeter
 ├── bin/                  tools installed into ~/.local/bin
 │   ├── forge-desk          desktop telemetry (Python, GTK3 layer-shell)
 │   ├── forge-displays      monitor layout GUI → ~/.config/forge/monitors.lua
@@ -154,7 +179,8 @@ HyprRattle/
 │   └── legacy/             alternative profile
 ├── common/               shared by every profile: nvim, zshrc, zprofile, btop, lazygit, gtk, mimeapps
 ├── systemd/user/         forge-year.service + .timer
-├── wallpapers/           generate.py → concrete.svg → concrete.png (seeded, reproducible)
+├── sddm/                 forge-concrete login screen theme (QML) + zz-forge.conf
+├── wallpapers/           generate.py → concrete.{svg,png} (desktop), factory.{svg,png} (login screen); seeded, reproducible
 └── packages/             pacman.txt, aur.txt, dev.txt
 ```
 
@@ -169,7 +195,8 @@ forge switch <profile>    # change profile live
 forge snapshot <name>     # freeze live configs as a new profile
 forge export <dir>        # store + live edits as a repo-shaped tree
 forge doctor [--fix]      # check (and install) missing dependencies
-forge uninstall           # remove tools, store and timer
+forge greeter             # install + theme + enable SDDM (sudo); avatar <img>, status, remove
+forge uninstall           # remove tools, store, timer and login screen theme
 forge-year                # 2026  ████████████████████████████████████░░░░   90.65%  day 331/365
 forge-update check|run    # refresh the update list / open the upgrade terminal
 forge-desk --peek         # show the desk above windows (also SUPER+D)

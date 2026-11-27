@@ -1,0 +1,12 @@
+[SddmGreeterTheme]
+Name=forge-concrete
+Description=HyprRattle CONCRETE login screen (matches the hyprlock lock screen)
+Author=HyprRattle
+License=MIT
+Type=sddm-theme
+Version=1.0
+ConfigFile=theme.conf
+MainScript=Main.qml
+Theme-Id=forge-concrete
+Theme-API=2.0
+QtVersion=6

@@ -6,7 +6,11 @@
 #   tools            ~/.local/bin/forge, forge-*
 #   live configs     ~/.config/<app>, ~/.zshrc, … (ordinary files)
 #   store            ~/.local/share/forge/   profiles, wallpapers, common
-#                                            defaults, systemd units, packages
+#                                            defaults, systemd units, packages,
+#                                            sddm theme
+#   login screen     /usr/share/sddm/themes/forge-concrete,
+#                    /etc/sddm.conf.d/zz-forge.conf,
+#                    /var/lib/AccountsService/icons/$USER   (forge greeter)
 #
 #   forge status                 active profile, install health
 #   forge list                   profiles in the store
@@ -17,6 +21,11 @@
 #   forge export <dir>           write the store (incl. your edits) out as a
 #                                repo-shaped tree, e.g. to commit somewhere
 #   forge doctor [--fix]         check dependencies (--fix installs missing ones)
+#   forge greeter [--yes]        install SDDM if needed, theme it to match and
+#                                make it the display manager (sudo; --yes
+#                                replaces another display manager unasked)
+#   forge greeter avatar <image> set the login screen picture (→ ~/.face)
+#   forge greeter remove|status
 #   forge uninstall              remove tools, store and timer (configs stay)
 #   forge install <repo-dir>     (used by install.sh) copy a checkout into the
 #                                system; re-run it to update
@@ -48,6 +57,10 @@ COMMON=(
 )
 # daemons restarted on switch (union of all profiles)
 DAEMONS=(waybar hyprpaper mako hypridle forge-desk)
+# SDDM login screen (system-wide, written with sudo)
+SDDM_THEME=forge-concrete
+SDDM_THEME_DIR=/usr/share/sddm/themes/$SDDM_THEME
+SDDM_CONF=/etc/sddm.conf.d/zz-forge.conf
 
 c_teal=$'\e[38;2;67;160;146m'; c_dim=$'\e[2m'; c_red=$'\e[38;2;191;97;106m'
 c_ox=$'\e[38;2;208;135;112m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -89,7 +102,7 @@ cmd_install() {
   say "store → $(short "$STORE")"
   mkdir -p "$STORE"
   local active; active=$(active_profile)
-  for d in profiles common wallpapers systemd packages; do
+  for d in profiles common wallpapers systemd packages sddm; do
     [[ -d "$src/$d" ]] || continue
     if [[ "$d" == profiles ]]; then
       # refresh every profile from the repo, but keep any profile that only
@@ -147,6 +160,9 @@ cmd_uninstall() {
   rm -f "$UNITS/forge-year.service" "$UNITS/forge-year.timer"
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   "$BIN/forge-desk" --quit >/dev/null 2>&1 || true
+  if [[ -e "$SDDM_CONF" || -d "$SDDM_THEME_DIR" ]]; then
+    cmd_greeter remove || warn "could not remove the login screen theme (forge greeter remove)"
+  fi
   if [[ -f "$STORE/MANIFEST" ]]; then
     while read -r n; do [[ -n "$n" && "$n" != forge ]] && rm -f "$BIN/$n"; done <"$STORE/MANIFEST"
   fi
@@ -254,7 +270,7 @@ cmd_export() {
   [[ -e "$out" ]] && die "$out already exists"
   local cur; cur=$(active_profile)
   mkdir -p "$out/bin"
-  cp -a "$STORE"/{profiles,common,wallpapers,systemd,packages} "$out/" 2>/dev/null || true
+  cp -a "$STORE"/{profiles,common,wallpapers,systemd,packages,sddm} "$out/" 2>/dev/null || true
   # fold live edits of the active profile and shared configs in
   for app in "${PROFILE_APPS[@]}"; do
     [[ -d "$CFG/$app" && "$cur" != none ]] && { rm -rf "$out/profiles/$cur/$app"; cp -a "$CFG/$app" "$out/profiles/$cur/$app"; }
@@ -288,7 +304,110 @@ cmd_status() {
   if command -v systemctl >/dev/null; then
     printf "  timer    %s\n" "$(systemctl --user is-enabled forge-year.timer 2>/dev/null | head -1)"
   fi
+  cmd_greeter status
   printf '  backups  %s\n' "$(ls "$BACKUPS" 2>/dev/null | wc -l) in $(short "$BACKUPS")"
+}
+
+# ── login screen (SDDM) ─────────────────────────────────────────────
+# The greeter runs as the sddm user before anyone has logged in, so it cannot
+# read ~: theme, wallpaper and avatar are copied to system locations.
+AVATAR_DIR=/var/lib/AccountsService/icons   # where SDDM looks for <user>
+
+greeter_dm() { # the display manager systemd will start, if any
+  local l=/etc/systemd/system/display-manager.service
+  [[ -L "$l" ]] && basename "$(readlink -f "$l")" .service
+  return 0
+}
+
+greeter_enable() { # yes(0/1) — make SDDM the display manager
+  local yes="$1" dm; dm=$(greeter_dm)
+  case "$dm" in
+    sddm) return 0 ;;
+    "")
+      sudo systemctl enable sddm.service >/dev/null 2>&1 || die "could not enable sddm.service"
+      say "sddm.service enabled — the login screen appears from the next boot"
+      ;;
+    *)
+      local a=n
+      if ((yes)); then a=y
+      elif [[ -t 0 ]]; then read -rp "  $dm is the display manager; replace it with SDDM? [y/N] " a
+      fi
+      if [[ "$a" =~ ^[Yy] ]]; then
+        sudo systemctl disable "$dm.service" >/dev/null 2>&1 || true
+        sudo systemctl enable sddm.service >/dev/null 2>&1 || die "could not enable sddm.service"
+        say "$dm disabled, sddm.service enabled — takes effect at the next boot"
+      else
+        warn "keeping $dm: the theme is installed but SDDM won't run (forge greeter --yes to switch)"
+      fi
+      ;;
+  esac
+}
+
+greeter_avatar() { # [image] — the picture shown above the password field
+  local img="${1:-}" f
+  if [[ -z "$img" ]]; then
+    for f in "$HOME/.face.icon" "$HOME/.face"; do [[ -f "$f" ]] && { img="$f"; break; }; done
+    [[ -n "$img" ]] || { printf '  %sno ~/.face — showing an initial (forge greeter avatar <image>)%s\n' "$c_dim" "$c_0"; return 0; }
+  else
+    [[ -f "$img" ]] || die "no such image: $img"
+    img=$(readlink -f "$img")
+    # keep it as ~/.face too, so later runs (and other apps) find it
+    [[ "$img" == "$HOME/.face" ]] || { place "$img" "$HOME/.face"; img="$HOME/.face"; }
+  fi
+  sudo install -d -m 775 "$AVATAR_DIR"
+  sudo install -m 644 "$img" "$AVATAR_DIR/$USER"
+  printf '  %savatar %s → %s/%s%s\n' "$c_dim" "$(short "$img")" "$AVATAR_DIR" "$USER" "$c_0"
+}
+
+cmd_greeter() {
+  local yes=0 a args=()
+  for a in "$@"; do [[ "$a" == -y || "$a" == --yes ]] && yes=1 || args+=("$a"); done
+  set -- "${args[@]}"
+  case "${1:-install}" in
+    install)
+      need_store
+      local src="$STORE/sddm/$SDDM_THEME" wall="$STORE/wallpapers/factory.png"
+      [[ -f "$wall" ]] || wall="$STORE/wallpapers/concrete.png"
+      [[ -f "$src/Main.qml" ]] || die "theme missing from the store (re-run install.sh)"
+      if ! command -v sddm >/dev/null; then
+        say "installing SDDM"
+        sudo pacman -S --needed --noconfirm sddm || die "could not install sddm"
+      fi
+      say "login screen → $SDDM_THEME_DIR"
+      sudo install -d -m 755 "$SDDM_THEME_DIR" /etc/sddm.conf.d
+      sudo install -m 644 "$src"/* "$SDDM_THEME_DIR/"
+      [[ -f "$wall" ]] && sudo install -m 644 "$wall" "$SDDM_THEME_DIR/background.png"
+      sudo install -m 644 "$STORE/sddm/zz-forge.conf" "$SDDM_CONF"
+      printf '  %s%s%s\n' "$c_dim" "$SDDM_CONF" "$c_0"
+      # /etc/sddm.conf is read after the drop-ins and would override ours
+      if [[ -f /etc/sddm.conf ]] && sed -n '/^\s*\[Theme\]/,/^\s*\[/p' /etc/sddm.conf | grep -q '^\s*Current\s*='; then
+        warn "/etc/sddm.conf sets its own [Theme] Current= — remove that line so $SDDM_THEME is used"
+      fi
+      greeter_avatar
+      greeter_enable "$yes"
+      say "done (preview: sddm-greeter-qt6 --test-mode --theme $SDDM_THEME_DIR)"
+      ;;
+    avatar)
+      [[ -n "${2:-}" ]] || die "usage: forge greeter avatar <image>"
+      greeter_avatar "$2"
+      ;;
+    remove)
+      say "removing login screen theme (SDDM stays installed and enabled)"
+      sudo rm -f "$SDDM_CONF"
+      sudo rm -rf "$SDDM_THEME_DIR"
+      ;;
+    status)
+      local dm; dm=$(greeter_dm)
+      if [[ -f "$SDDM_CONF" && -f "$SDDM_THEME_DIR/Main.qml" ]]; then
+        printf '  greeter  %sinstalled%s (%s, display manager: %s)\n' "$c_teal" "$c_0" "$SDDM_THEME" "${dm:-none}"
+      elif command -v sddm >/dev/null; then
+        printf '  greeter  %snot themed%s (forge greeter)\n' "$c_dim" "$c_0"
+      else
+        printf '  greeter  %sno SDDM%s (forge greeter installs it)\n' "$c_dim" "$c_0"
+      fi
+      ;;
+    *) die "usage: forge greeter [install|avatar <image>|remove|status] [--yes]" ;;
+  esac
 }
 
 cmd_doctor() {
@@ -347,6 +466,7 @@ case "${1:-status}" in
   install)   shift; cmd_install "${1:-}" ;;
   uninstall) cmd_uninstall ;;
   doctor)    shift; cmd_doctor "${1:-}" ;;
-  -h|--help|help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//' ;;
+  greeter|login) shift; cmd_greeter "$@" ;;
+  -h|--help|help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command: $1 (see forge help)" ;;
 esac
