@@ -3,3 +3,6 @@ __pycache__/
 # machine-local state never belongs in the repo
 /local/
 # nvim plugin lockfile churn is fine to commit; btop rewrites its conf on exit
+
+# personal images of unknown licence (legacy profile reads them from /usr/share/hypr)
+/profiles/legacy/share/

@@ -142,6 +142,19 @@ step "linking tools and shared configs"
 step "activating profile '$PROFILE'"
 "$REPO/forge" switch "$PROFILE"
 
+# GTK 4 / libadwaita apps read the theme through these css links
+if [[ -d /usr/share/themes/Nordic/gtk-4.0 ]]; then
+  mkdir -p "$HOME/.config/gtk-4.0"
+  for f in gtk.css gtk-dark.css; do
+    [[ -e "$HOME/.config/gtk-4.0/$f" ]] || ln -s "/usr/share/themes/Nordic/gtk-4.0/$f" "$HOME/.config/gtk-4.0/$f"
+  done
+fi
+if command -v gsettings >/dev/null; then
+  gsettings set org.gnome.desktop.interface gtk-theme Nordic 2>/dev/null || true
+  gsettings set org.gnome.desktop.interface icon-theme Papirus-Dark 2>/dev/null || true
+  gsettings set org.gnome.desktop.interface color-scheme prefer-dark 2>/dev/null || true
+fi
+
 # first data for the widgets
 "$HOME/.local/bin/forge-year" --quiet || true
 ( "$HOME/.local/bin/forge-update" check >/dev/null 2>&1 & ) || true
@@ -165,8 +178,18 @@ fi
 cat <<EOF
 
 ${t}${b}done.${z}
-  • log into Hyprland (or run ${b}hyprctl reload${z} if you are already in it)
+  • on tty1 Hyprland now starts automatically after login (opt out: touch ~/.config/forge/no-autostart)
   • SUPER+SHIFT+P  arrange monitors        SUPER+D  peek the desk
   • SUPER+U        run system upgrade      SUPER+R  launcher
   • ${b}forge switch legacy${z} / ${b}forge switch ${PROFILE}${z} to flip profiles
 EOF
+
+# From a bare TTY: offer to go straight into the desktop.
+if [[ -z "${WAYLAND_DISPLAY:-}" && -t 0 ]] && command -v start-hyprland >/dev/null; then
+  if [[ $YES == 1 ]]; then
+    note "log out and back in on tty1 — Hyprland starts automatically"
+  else
+    read -rp "  start Hyprland now? [Y/n] " a
+    [[ -z "$a" || "$a" =~ ^[Yy] ]] && exec start-hyprland
+  fi
+fi

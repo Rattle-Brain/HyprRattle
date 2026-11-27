@@ -44,12 +44,14 @@ slurp
 wl-clipboard
 nemo
 nwg-look
+papirus-icon-theme
 # ── fonts ───────────────────────────────────────────
 ttf-jetbrains-mono
 ttf-jetbrains-mono-nerd
 ttf-nerd-fonts-symbols
 ttf-droid
 ttf-dejavu
+adwaita-fonts
 noto-fonts
 noto-fonts-emoji
 # ── optional extras ─────────────────────────────────

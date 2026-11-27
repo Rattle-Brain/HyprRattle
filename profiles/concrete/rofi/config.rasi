@@ -6,7 +6,7 @@
 configuration {
   modi: "drun,run,window";
   show-icons: true;
-  icon-theme: "Numix";
+  icon-theme: "Papirus-Dark";
   display-drun: "RUN";
   display-run: "EXEC";
   display-window: "WIN";

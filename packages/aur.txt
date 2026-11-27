@@ -1,3 +1,2 @@
 zen-browser-bin
-numix-icon-theme-git
 nordic-theme-git

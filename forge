@@ -31,6 +31,9 @@ COMMON=(
   "common/lazygit:$CFG/lazygit"
   "common/mimeapps.list:$CFG/mimeapps.list"
   "common/zshrc:$HOME/.zshrc"
+  "common/zprofile:$HOME/.zprofile"
+  "common/gtk-3.0/settings.ini:$CFG/gtk-3.0/settings.ini"
+  "common/gtk-4.0/settings.ini:$CFG/gtk-4.0/settings.ini"
 )
 # daemons restarted on switch (union of all profiles)
 DAEMONS=(waybar hyprpaper mako hypridle forge-desk)

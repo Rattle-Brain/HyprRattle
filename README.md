@@ -1,131 +1,108 @@
-# forge // dotfiles
+# HyprRattle
 
-A Hyprland desktop for Arch Linux. The **CONCRETE** profile is industrial and brutalist: square windows with hard offset shadows, rounded frosted-glass bar and panels, a dark concrete wallpaper, and a telemetry dashboard that sits on the desktop and gets out of the way when you open an app.
+An industrial, brutalist Hyprland desktop for Arch Linux. One script takes a fresh install to a fully working desktop, including the terminal, editor, browser and look-and-feel.
 
+![CONCRETE wallpaper](wallpapers/concrete.png)
+
+## Install
+
+On a fresh Arch install (any user with `sudo`):
+
+```sh
+sudo pacman -S --needed git
+git clone https://github.com/Rattle-Brain/HyprRattle.git ~/HyprRattle
+~/HyprRattle/install.sh
 ```
-git clone <this-repo> ~/dotfiles
-~/dotfiles/install.sh
-```
 
-The installer works out what is missing (`pacman -T`) and installs only that: prerequisites (`git`, `base-devel`, `curl`), every repo package in `packages/pacman.txt` (+ `dev.txt`), `yay` (built from the AUR if no helper exists), and the AUR packages in `aur.txt`. If one package fails, the rest are retried one by one. It finishes with `forge doctor --fix`, which checks every command, library and font the tools use and installs whatever is still absent. Re-running it is safe.
+The installer:
 
-![wallpaper](wallpapers/concrete.png)
+1. Works out what is missing (`pacman -T`) and installs only that: prerequisites, everything in `packages/pacman.txt` and `packages/dev.txt`, `yay` (built from the AUR if no helper exists), then `packages/aur.txt` (Zen browser, Nordic GTK theme). If a package fails, it retries one at a time so a single bad name can't block the rest.
+2. Installs oh-my-zsh and makes zsh your login shell.
+3. Symlinks everything into place. Any existing config it would replace is moved to `~/.local/state/forge/backups/<timestamp>/`. Nothing is deleted.
+4. Activates the **concrete** profile, enables the systemd user timer and applies the GTK and icon theme.
+5. Runs `forge doctor --fix` as a last check, then offers to start Hyprland. After that, logging in on tty1 starts Hyprland automatically (opt out: `touch ~/.config/forge/no-autostart`).
 
-## What's inside
+Re-running it is safe. Options: `--profile NAME`, `--no-packages`, `--no-dev`, `--no-shell`, `--yes`.
+
+> The keyboard layout is Spanish (`kb_layout = "es"`). To change it without touching the repo, create `~/.config/forge/local.lua` containing `hl.config({ input = { kb_layout = "us" } })`.
+
+## What you get
 
 | | |
 |---|---|
-| **Hyprland** (0.56+, Lua config) | sharp borders, 7px hard shadow, 3-pass blur, mechanical animations |
-| **kitty** | Deep Abyssal palette at 76% opacity. Hyprland blurs it into frosted glass |
-| **waybar** | three detached glass sections: left (flush with the screen edge, rounded on the right), centre (rounded both sides), right (rounded on the left, flush with the edge) |
-| **rofi / mako / hyprlock / hypridle** | themed to match |
-| **forge-desk** | desktop dashboard: CPU, memory, network and storage on the left; updates and year progress on the right |
-| **forge-displays** | GUI monitor layout editor (no hand-written monitor lines) |
-| **forge-update** | update checker + one-click upgrade with live progress |
-| **forge-year** | percentage of the year, recomputed daily by a systemd timer |
-| **nvim, zsh, btop, lazygit, mime defaults** | shared across all profiles |
+| **Hyprland 0.56+** (Lua config) | square windows, hard offset shadows, 3-pass blur, mechanical animations |
+| **waybar** | three detached rounded-glass sections that sit flush against the screen edges |
+| **kitty** | Deep Abyssal palette as frosted glass, flat numbered tabs, cursor trail |
+| **rofi** | rounded glass launcher (`SUPER+R`) and power menu (`SUPER+Escape`) |
+| **mako / hyprlock / hypridle** | matching notifications, lock screen (with year progress), idle and suspend |
+| **forge-desk** | telemetry on the wallpaper. Left: clock, CPU, memory, network (speed, ping, link), storage. Right: pending updates and year progress. Hides when a window opens. |
+| **forge-displays** | GUI to arrange monitors, with live apply and a keep/revert timer (`SUPER+SHIFT+P`) |
+| **forge-update** | update checker with one-click upgrade and live progress (`SUPER+U`) |
+| **forge-year** | percentage of the year (two decimals), refreshed daily by a systemd timer |
+| **neovim** | native `vim.pack` config, treesitter, LSP for whatever servers are installed |
+| **zsh, btop, lazygit, GTK** | shared configs, Zen as the default browser |
 
-## Profiles
-
-A profile is a set of configs for `hypr`, `waybar`, `kitty`, `rofi` and `mako`. Switching profiles re-points the symlinks in `~/.config` and reloads the session live.
-
-```
-forge list               # concrete, legacy, …
-forge switch legacy      # back to the original setup
-forge switch concrete
-forge snapshot myidea    # freeze whatever is live right now into a new profile
-forge status             # what is linked where
-forge doctor             # missing dependencies
-forge doctor --fix       # …and install them
-```
-
-`legacy` is a verbatim snapshot of the setup this repo replaced. Whenever `forge` would overwrite a real file or directory, it moves it to `~/.local/state/forge/backups/<timestamp>/` first. Nothing is ever deleted.
-
-## The desk
-
-`forge-desk` is a GTK3 layer-shell surface on the main monitor's wallpaper. It listens to Hyprland's event socket, hides as soon as the workspace on its monitor has a window (or a special workspace is open), and reappears when the workspace is empty again.
-
-Left side, under the clock (2×2 grid):
-
-- **01 PROCESSOR**: usage, temperature, load, 90 s history, per-thread bars
-- **02 MEMORY**: used / total, cache, swap
-- **03 NETWORK**: live down/up throughput, ping history (failures marked red), connection, address, signal, ONLINE / NO INTERNET / OFFLINE, optional speed test (`speedtest-cli`)
-- **04 STORAGE**: root filesystem used / total / free, other mounted disks, live read/write throughput
-
-Right side:
-
-- **05 UPDATES**: repo / AUR / flatpak list, CHECK and UPGRADE buttons, live `(i/n)` progress while upgrading
-- **06 YEAR**: percentage with two decimals, 52 week-segments, days left
-
-The two sides are separate layer surfaces, so the middle of the desktop stays click-through.
-
-`SUPER+D` *peeks* the desk on top of your windows (press again to send it back).
-
-Settings go in `~/.config/forge/desk.json` (all keys optional):
-
-```json
-{ "monitor": "eDP-1", "margin": [40, 28],
-  "ping_host": "1.1.1.1", "update_interval_min": 120 }
-```
-
-## Monitors
-
-`SUPER+SHIFT+P` opens **forge-displays**:
-
-- Drag screens to arrange them (edges snap).
-- Pick a mode, scale and rotation, and choose which screen hosts the desk.
-- **APPLY** changes the layout live, with a 15-second keep/revert countdown.
-- **SAVE** writes `~/.config/forge/monitors.lua`, which `hyprland.lua` loads at startup.
-
-Unplugged monitors are remembered. The layout is machine-specific, so it lives outside the repo.
-
-Put any other per-machine Hyprland tweaks in `~/.config/forge/local.lua`; it is loaded last.
-
-## Updates
-
-`forge-update check` runs at desk startup and every 2 h (configurable). It writes `~/.cache/forge/updates.json`. **UPGRADE** (or `SUPER+U`, or clicking `UPD` in waybar) opens a floating terminal running `yay -Syu` (or `paru`, then `flatpak update`) under `script`. Prompts and progress bars keep working there, and the desk shows the progress live.
-
-## Year progress
-
-`forge-year` prints a bar and stores `~/.cache/forge/year.json`:
+## Structure
 
 ```
-2026  ████████████████████████████████████░░░░   90.65%  day 331/365
+HyprRattle/
+├── install.sh            fresh-Arch bootstrap (packages → shell → links → profile)
+├── forge                 CLI: profiles, links, backups, dependency doctor
+├── bin/                  the tools (linked into ~/.local/bin)
+│   ├── forge-desk          desktop telemetry (Python, GTK3 layer-shell)
+│   ├── forge-displays      monitor layout GUI → ~/.config/forge/monitors.lua
+│   ├── forge-update        check / run upgrades, writes ~/.cache/forge/updates.json
+│   ├── forge-year          year-progress bar and cache
+│   ├── forge-power         rofi session menu
+│   └── kickstart-network   powers the wifi adapter on if it came up off
+├── profiles/             one directory per look; each owns hypr, waybar, kitty, rofi, mako
+│   ├── concrete/           the HyprRattle look (default)
+│   │   ├── SESSION           daemons (re)started when switching to it
+│   │   └── hypr/ waybar/ kitty/ rofi/ mako/
+│   └── legacy/             the setup this replaced, kept for rollback
+├── common/               shared by every profile: nvim, zshrc, zprofile, btop, lazygit, gtk, mimeapps
+├── systemd/user/         forge-year.service + .timer
+├── wallpapers/           generate.py → concrete.svg → concrete.png (seeded, reproducible)
+└── packages/             pacman.txt, aur.txt, dev.txt
 ```
 
-`forge-year.timer` runs it 10 s after login and daily at 00:00:30. `Persistent=true` catches up after suspend or shutdown. The desk, waybar and the lock screen all read the cached value.
+How the pieces fit together:
+
+- **Profiles are symlinks.** `forge switch <name>` points `~/.config/{hypr,waybar,kitty,rofi,mako}` at `profiles/<name>/`, then restarts the daemons listed in that profile's `SESSION` file. Edits made in `~/.config` land in the repo, ready to commit.
+- **Machine-specific state stays outside the repo**, in `~/.config/forge/`:
+  - `monitors.lua` is written by forge-displays.
+  - `desk.json` holds dashboard settings.
+  - `local.lua` holds your own Hyprland overrides.
+
+  `hyprland.lua` loads monitors and overrides with `dofile`, and falls back to automatic monitor placement if they don't exist.
+- **The tools talk through `~/.cache/forge/`**: `updates.json`, `update-state.json`, `update.log`, `year.json`. The dashboard, waybar and the lock screen read the same files.
+
+## Everyday commands
+
+```sh
+forge status              # active profile, what is linked where
+forge switch legacy       # flip profiles live
+forge snapshot experiment # freeze whatever is live into a new profile
+forge doctor --fix        # find and install missing dependencies
+forge-year                # 2026  ████████████████████████████████████░░░░   90.65%  day 331/365
+wallpapers/generate.py --seed 42 --width 3840 --height 2160   # a new wallpaper
+```
 
 ## Keys
 
 | key | action |
 |---|---|
-| `SUPER+Q` / `B` / `E` / `R` | terminal / zen browser / files / launcher |
-| `SUPER+C` / `V` / `F` | close / float / fullscreen |
+| `SUPER+Q` / `B` / `E` / `R` | terminal / browser / files / launcher |
+| `SUPER+C` / `V` / `F` / `J` | close / float / fullscreen / toggle split |
 | `SUPER+arrows`, `+SHIFT` | focus / move window |
-| `SUPER+1..0`, `+SHIFT` | workspace / move to workspace |
-| `SUPER+S` | scratchpad |
-| `SUPER+D` | peek desk |
+| `SUPER+1..0`, `+SHIFT` | go to / move to workspace |
+| `SUPER+S`, `+SHIFT` | scratchpad / send to scratchpad |
+| `SUPER+D` | show the desk over windows |
 | `SUPER+U` | system upgrade |
 | `SUPER+SHIFT+P` | displays |
-| `SUPER+L` / `SUPER+Escape` | lock / power menu |
-| `Print` / `SHIFT+Print` | region → clipboard / full → ~/Pictures/Screenshots |
+| `SUPER+L` / `SUPER+Escape` / `SUPER+M` | lock / power menu / exit Hyprland |
+| `Print` / `SHIFT+Print` | region → clipboard / full screen → `~/Pictures/Screenshots` |
 
-## Layout
+## License
 
-```
-forge                  CLI (profiles, links, doctor)
-install.sh             fresh-Arch bootstrap
-bin/                   forge-desk, forge-displays, forge-update, forge-year, forge-power, …
-profiles/concrete/     hypr, waybar, kitty, rofi, mako (+ SESSION: daemons to start)
-profiles/legacy/       snapshot of the previous setup
-common/                nvim, zshrc, btop, lazygit, mimeapps.list
-systemd/user/          forge-year.{service,timer}
-wallpapers/            generate.py → concrete.svg → concrete.png (seeded, reproducible)
-packages/              pacman.txt, aur.txt, dev.txt (+ snapshot of an existing install)
-```
-
-Regenerate the wallpaper with a different composition:
-
-```
-wallpapers/generate.py --seed 42 --width 3840 --height 2160
-```
+[MIT](LICENSE)
