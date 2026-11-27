@@ -53,8 +53,7 @@ HyprRattle/
 │   ├── forge-displays      monitor layout GUI → ~/.config/forge/monitors.lua
 │   ├── forge-update        check / run upgrades, writes ~/.cache/forge/updates.json
 │   ├── forge-year          year-progress bar and cache
-│   ├── forge-power         rofi session menu
-│   └── kickstart-network   powers the wifi adapter on if it came up off
+│   └── forge-power         rofi session menu
 ├── profiles/             one directory per look; each owns hypr, waybar, kitty, rofi, mako
 │   ├── concrete/           the HyprRattle look (default)
 │   │   ├── SESSION           daemons (re)started when switching to it

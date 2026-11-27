@@ -31,7 +31,6 @@ btop
 base-devel
 # ── system ──────────────────────────────────────────
 networkmanager
-iwd
 pipewire
 pipewire-pulse
 pipewire-alsa

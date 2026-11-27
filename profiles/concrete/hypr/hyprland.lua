@@ -64,7 +64,6 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("hypridle")
     hl.exec_cmd(bin .. "forge-desk")
     hl.exec_cmd("systemctl --user start forge-year.service")
-    hl.exec_cmd("kickstart-network")
 end)
 
 --------------------------------------------------------------------------------
