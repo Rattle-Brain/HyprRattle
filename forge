@@ -61,6 +61,7 @@ DAEMONS=(waybar hyprpaper mako hypridle forge-desk)
 SDDM_THEME=forge-concrete
 SDDM_THEME_DIR=/usr/share/sddm/themes/$SDDM_THEME
 SDDM_CONF=/etc/sddm.conf.d/zz-forge.conf
+SDDM_MARK='#forge-greeter# '   # prefix for lines forge disables in /etc/sddm.conf
 
 c_teal=$'\e[38;2;67;160;146m'; c_dim=$'\e[2m'; c_red=$'\e[38;2;191;97;106m'
 c_ox=$'\e[38;2;208;135;112m'; c_b=$'\e[1m'; c_0=$'\e[0m'
@@ -379,9 +380,12 @@ cmd_greeter() {
       [[ -f "$wall" ]] && sudo install -m 644 "$wall" "$SDDM_THEME_DIR/background.png"
       sudo install -m 644 "$STORE/sddm/zz-forge.conf" "$SDDM_CONF"
       printf '  %s%s%s\n' "$c_dim" "$SDDM_CONF" "$c_0"
-      # /etc/sddm.conf is read after the drop-ins and would override ours
+      # /etc/sddm.conf is read after the drop-ins and would override ours:
+      # comment out its theme choice (marked, so `remove` can restore it)
       if [[ -f /etc/sddm.conf ]] && sed -n '/^\s*\[Theme\]/,/^\s*\[/p' /etc/sddm.conf | grep -q '^\s*Current\s*='; then
-        warn "/etc/sddm.conf sets its own [Theme] Current= — remove that line so $SDDM_THEME is used"
+        sudo cp -n /etc/sddm.conf /etc/sddm.conf.forge-backup
+        sudo sed -i "/^\s*\[Theme\]/,/^\s*\[/ s/^\(\s*Current\s*=.*\)$/$SDDM_MARK\1/" /etc/sddm.conf
+        say "disabled the theme set in /etc/sddm.conf (backup: /etc/sddm.conf.forge-backup)"
       fi
       greeter_avatar
       greeter_enable "$yes"
@@ -395,6 +399,10 @@ cmd_greeter() {
       say "removing login screen theme (SDDM stays installed and enabled)"
       sudo rm -f "$SDDM_CONF"
       sudo rm -rf "$SDDM_THEME_DIR"
+      if [[ -f /etc/sddm.conf ]] && grep -q "^$SDDM_MARK" /etc/sddm.conf; then
+        sudo sed -i "s/^$SDDM_MARK//" /etc/sddm.conf
+        say "restored the theme set in /etc/sddm.conf"
+      fi
       ;;
     status)
       local dm; dm=$(greeter_dm)

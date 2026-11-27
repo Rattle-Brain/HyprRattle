@@ -279,6 +279,12 @@ Rectangle {
                     focus: root.primary
                     enabled: !root.busy
                     onTextEdited: root.failed = false
+                    // one model entry per character: only the dot added or
+                    // removed changes, the others keep their state
+                    onTextChanged: {
+                        while (dotModel.count < text.length) dotModel.append({})
+                        while (dotModel.count > text.length) dotModel.remove(dotModel.count - 1)
+                    }
                     onAccepted: root.login()
                     Keys.onPressed: function (e) {
                         if (e.key === Qt.Key_F2) { root.nextUser(1); e.accepted = true }
@@ -298,8 +304,11 @@ Rectangle {
                         readonly property int dot: Math.round(field.height * 0.22)
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Math.round(dot * 0.6)
+                        // (a plain count as model would rebuild, and re-fade,
+                        // every dot on each keystroke)
+                        ListModel { id: dotModel }
                         Repeater {
-                            model: password.text.length
+                            model: dotModel
                             delegate: Rectangle {
                                 width: dots.dot; height: dots.dot
                                 color: root.fg

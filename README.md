@@ -109,7 +109,7 @@ The screen you log in on at boot is drawn by SDDM, the display manager, not by H
 
 **Your picture:** put an image at `~/.face` and run `forge greeter`, or run `forge greeter avatar ~/Pictures/me.png` (that copies it to `~/.face` for you). Any size and aspect ratio works; it is cropped to a circle. Without one, the first letter of your user name is shown instead.
 
-The greeter runs as the `sddm` user before anyone has logged in, so it cannot read your home directory. The theme, a copy of the wallpaper and your picture therefore go to system directories (see [Where things live](#where-things-live)), which is why the command needs `sudo`. The theme is selected by `/etc/sddm.conf.d/zz-forge.conf`. SDDM reads drop-ins in alphabetical order, so the `zz-` prefix overrides a drop-in left by a previous theme. A `[Theme] Current=` line in `/etc/sddm.conf` still wins, and `forge greeter` warns you if one is there.
+The greeter runs as the `sddm` user before anyone has logged in, so it cannot read your home directory. The theme, a copy of the wallpaper and your picture therefore go to system directories (see [Where things live](#where-things-live)), which is why the command needs `sudo`. The theme is selected by `/etc/sddm.conf.d/zz-forge.conf`. SDDM reads drop-ins in alphabetical order, so the `zz-` prefix overrides a drop-in left by a previous theme. `/etc/sddm.conf` is read last and would still win, so if it names a theme (`[Theme] Current=…`, as theme installers like astronaut's leave behind), `forge greeter` comments that line out. It keeps a copy in `/etc/sddm.conf.forge-backup`, and `forge greeter remove` puts the line back.
 
 ```sh
 forge greeter                 # install SDDM if needed, (re)apply the theme, enable SDDM
