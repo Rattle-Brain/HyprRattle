@@ -221,7 +221,7 @@ hl.window_rule({
 hl.window_rule({
     name = "forge-displays",
     match = { class = "^(forge-displays|dev.forge.displays)$", title = "^Forge Displays$" },
-    size = "1100 620",
+    size = "1200 680",
 })
 
 -- glass panes: float, rounded (main window + its keep/revert dialog)

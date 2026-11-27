@@ -39,10 +39,10 @@ CSS = b"""
 * { font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace; }
 window.forge { background-color: rgba(17, 23, 26, 0.62); color: #d3e0e3; }
 window.clear { background-color: transparent; }
-.title { font-size: 15px; font-weight: 800; letter-spacing: 6px; color: #e6eef0; }
-.sub   { font-size: 10px; letter-spacing: 2px; color: #6b7d83; }
-.k     { font-size: 10px; font-weight: 700; letter-spacing: 2px; color: #6b7d83; }
-.name  { font-size: 20px; font-weight: 300; color: #e6eef0; }
+.title { font-size: 19px; font-weight: 800; letter-spacing: 6px; color: #e6eef0; }
+.sub   { font-size: 12px; letter-spacing: 2px; color: #6b7d83; }
+.k     { font-size: 12px; font-weight: 700; letter-spacing: 2px; color: #6b7d83; }
+.name  { font-size: 26px; font-weight: 300; color: #e6eef0; }
 .panel, .canvas-frame {
   background-color: rgba(29, 38, 42, 0.45);
   border: 1px solid rgba(114, 174, 191, 0.18);
@@ -51,13 +51,13 @@ window.clear { background-color: transparent; }
 }
 .panel { padding: 18px; }
 .canvas-frame { background-color: rgba(10, 14, 16, 0.35); }
-.status { font-size: 10px; letter-spacing: 1px; color: #9fb2b8; }
+.status { font-size: 12px; letter-spacing: 1px; color: #9fb2b8; }
 .warn { color: #d08770; }
 
 button { background-image: none; background-color: rgba(114, 174, 191, 0.06); box-shadow: none;
          border: 1px solid rgba(114, 174, 191, 0.30); border-radius: 11px; padding: 7px 18px;
          text-shadow: none; -gtk-icon-shadow: none; }
-button label { font-size: 10px; font-weight: 800; letter-spacing: 2px; color: #9fb2b8; }
+button label { font-size: 12px; font-weight: 800; letter-spacing: 2px; color: #9fb2b8; }
 button:hover { background-color: rgba(114, 174, 191, 0.16); }
 button.primary { background-color: #43a092; border-color: #43a092;
                  box-shadow: 0 3px 10px rgba(67, 160, 146, 0.30); }
@@ -66,21 +66,22 @@ button.primary:hover { background-color: #58b8a9; }
 button:disabled { opacity: 0.4; }
 
 combobox button { padding: 4px 12px; border-radius: 10px; }
-combobox * { color: #d3e0e3; font-size: 11px; }
+combobox * { color: #d3e0e3; font-size: 13px; }
 menu, .menu { background-color: rgba(22, 29, 33, 0.97); border: 1px solid #2d3c45;
               border-radius: 10px; padding: 4px; }
-menuitem { border-radius: 7px; padding: 4px 8px; }
+menuitem { border-radius: 7px; padding: 6px 10px; }
+menuitem label { font-size: 13px; }
 menuitem:hover { background-color: rgba(67, 160, 146, 0.25); }
 spinbutton { background-color: rgba(114, 174, 191, 0.06); border: 1px solid rgba(114, 174, 191, 0.30);
              border-radius: 10px; color: #d3e0e3; box-shadow: none; }
-spinbutton entry { background: transparent; border: none; color: #d3e0e3; box-shadow: none; }
+spinbutton entry { font-size: 13px; background: transparent; border: none; color: #d3e0e3; box-shadow: none; }
 spinbutton button { border: none; background-color: transparent; border-radius: 9px; padding: 4px 8px; }
 switch { background-image: none; background-color: rgba(114, 174, 191, 0.10);
          border: 1px solid #3d4c53; border-radius: 999px; }
 switch:checked { background-color: #43a092; border-color: #43a092; }
 switch slider { background-image: none; background-color: #d3e0e3; border-radius: 999px;
                 border: none; min-width: 20px; min-height: 20px; margin: 2px; }
-checkbutton label { font-size: 11px; color: #d3e0e3; }
+checkbutton label { font-size: 13px; color: #d3e0e3; }
 check { border-radius: 6px; background-image: none; border: 1px solid #3d4c53;
         background-color: rgba(114, 174, 191, 0.08); }
 check:checked { background-color: #43a092; border-color: #43a092; }
@@ -259,8 +260,9 @@ class Layout(Gtk.DrawingArea):
         w, h = self.get_allocated_width(), self.get_allocated_height()
         pad = 60
         bw, bh = max(maxx - minx, 1), max(maxy - miny, 1)
-        # leave room to drag: treat bounds as 1.6x
-        s = min((w - 2 * pad) / (bw * 1.6), (h - 2 * pad) / (bh * 1.6))
+        # fill ~90% of the canvas, but cap the zoom so a lone 1920px screen
+        # is ~270px wide (30% smaller than before): legible, compact tiles
+        s = min((w - 2 * pad) / bw * 0.9, (h - 2 * pad) / bh * 0.9, 0.14)
         ox = (w - bw * s) / 2 - minx * s
         oy = (h - bh * s) / 2 - miny * s
         self.view = (s, ox, oy)
@@ -305,31 +307,55 @@ class Layout(Gtk.DrawingArea):
             cr.set_dash([])
             # desk marker: small pill top-right
             if o.name == self.win.desk_monitor and rw > 80:
-                rrect(cr, x + rw - 58, y + 10, 46, 14, 7)
+                rrect(cr, x + rw - 62, y + 9, 52, 18, 9)
                 cr.set_source_rgb(0.26, 0.63, 0.57)
                 cr.fill()
                 cr.set_source_rgb(0.06, 0.08, 0.09)
                 cr.select_font_face("JetBrains Mono", 0, 1)
-                cr.set_font_size(8)
-                cr.move_to(x + rw - 50, y + 20)
+                cr.set_font_size(10)
+                cr.move_to(x + rw - 54, y + 22)
                 cr.show_text("DESK")
-            # labels
-            cr.select_font_face("JetBrains Mono", 0, 1)
-            cr.set_font_size(max(10, min(18, rw / 10)))
-            cr.set_source_rgb(0.9, 0.93, 0.94) if o.enabled else cr.set_source_rgb(0.4, 0.45, 0.47)
-            cr.move_to(x + 10, y + 26)
-            cr.show_text(o.name)
-            cr.select_font_face("JetBrains Mono", 0, 0)
-            cr.set_font_size(10)
-            cr.set_source_rgba(0.6, 0.7, 0.72, 0.9)
-            lw, lh = o.logical()
-            info = "DISABLED" if not o.enabled else f"{lw}x{lh}  ·  {o.x},{o.y}"
-            cr.move_to(x + 10, y + 44)
-            cr.show_text(info)
-            if o.mode and o.enabled:
-                cr.move_to(x + 10, y + 58)
-                cr.show_text(f"{o.mode[2]:.0f}Hz  ·  x{o.scale:g}")
+            # info block, centred on the tile; lines drop from the bottom
+            # when the tile is too small to hold them all
+            top = 22 if rh > 90 else 0  # same strip on every tile keeps them aligned
+            self.draw_info(cr, o, x, y + top, rw, rh - top)
         return False
+
+    def draw_info(self, cr, o, x, y, rw, rh):
+        def clamp(v, lo, hi):
+            return max(lo, min(hi, v))
+        on = o.enabled
+        lines = [(o.name, clamp(rw / 7, 15, 26), 1, (0.92, 0.95, 0.96) if on else (0.45, 0.5, 0.52))]
+        if not on:
+            lines.append(("DISABLED", clamp(rw / 13, 12, 16), 1, (0.82, 0.53, 0.44)))
+        else:
+            w, h, hz = o.mode or (0, 0, 0)
+            body = clamp(rw / 11, 13, 20)
+            small = clamp(rw / 15, 12, 15)
+            lines += [
+                (f"{w} × {h}", body, 0, (0.84, 0.89, 0.9)),
+                (f"{hz:.0f} Hz  ·  {o.scale:g}×", small, 0, (0.45, 0.68, 0.75)),
+                (f"pos {o.x}, {o.y}", small, 0, (0.55, 0.62, 0.64)),
+            ]
+        gap = 6
+        while lines:
+            total = sum(sz for _, sz, _, _ in lines) + gap * (len(lines) - 1)
+            if total <= rh - 20 or len(lines) == 1:
+                break
+            lines.pop()
+        ty = y + (rh - total) / 2
+        for text, size, bold, col in lines:
+            cr.select_font_face("JetBrains Mono", 0, bold)
+            cr.set_font_size(size)
+            ext = cr.text_extents(text)
+            if ext.width > rw - 16:  # shrink to fit narrow (rotated) tiles
+                cr.set_font_size(size * (rw - 16) / ext.width)
+                ext = cr.text_extents(text)
+            ty += size
+            cr.move_to(x + (rw - ext.width) / 2 - ext.x_bearing, ty)
+            cr.set_source_rgb(*col)
+            cr.show_text(text)
+            ty += gap
 
     def hit(self, ex, ey):
         for o in sorted(self.visible(), key=lambda o: o is not self.win.sel):
@@ -452,7 +478,7 @@ class Displays(Gtk.Window):
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         panel.get_style_context().add_class("panel")
-        panel.set_size_request(290, -1)
+        panel.set_size_request(340, -1)
         self.p_name = lbl("—", "name")
         self.p_desc = lbl("", "sub")
         self.p_desc.set_ellipsize(Pango.EllipsizeMode.END)
