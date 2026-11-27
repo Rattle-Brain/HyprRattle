@@ -1108,7 +1108,23 @@ class Desk(Gtk.Window):
             self.ustate = {}
         self.render_updates(rebuild=True)
 
+    @staticmethod
+    def upgrade_alive():
+        for pid in os.listdir("/proc"):
+            if pid.isdigit():
+                try:
+                    cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+                except OSError:
+                    continue
+                if b"forge-update\x00apply" in cmd:
+                    return True
+        return False
+
     def tick_update_state(self):
+        st = self.ustate
+        if st.get("state") == "running" and time.time() - st.get("since", 0) > 5 \
+                and not self.upgrade_alive():
+            run_async([str(BIN / "forge-update"), "reconcile"])
         if self.ustate.get("state") in ("running", "checking"):
             try:
                 st = json.loads(read(CACHE / "update-state.json"))

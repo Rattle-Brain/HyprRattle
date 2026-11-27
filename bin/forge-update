@@ -6,7 +6,7 @@
 #                         + flatpak and write ~/.cache/forge/updates.json
 #   forge-update run      open a floating terminal that performs the upgrade
 #   forge-update apply    (internal) the upgrade itself, run inside that terminal
-#   forge-update status   print the state json
+#   forge-update status   print the state json (clears stale "running")
 #   forge-update waybar   one-line json for a waybar custom module
 set -uo pipefail
 
@@ -33,6 +33,14 @@ set_state() { # state message
 
 get_state() { sed -n 's/.*"state":"\([a-z]*\)".*/\1/p' "$STATE" 2>/dev/null; }
 
+# A "running" state whose upgrade process is gone (terminal closed, crash,
+# reboot) must not stick: mark it cancelled.
+reconcile() {
+  if [[ "$(get_state)" == running ]] && ! pgrep -f "forge-update apply" >/dev/null; then
+    set_state failed "Upgrade was interrupted"
+  fi
+}
+
 # "name old -> new" lines  ->  json array of objects
 to_json_array() { # source
   local first=1
@@ -50,6 +58,7 @@ to_json_array() { # source
 cmd_check() {
   exec 9>"$LOCK"
   flock -n 9 || { echo "another update operation is running" >&2; exit 1; }
+  reconcile
   local prev
   prev=$(get_state)
   set_state checking "Querying repositories"
@@ -98,6 +107,7 @@ cmd_apply() {
   fi
   local helper
   helper=$(aur_helper)
+  trap 'set_state failed "Upgrade cancelled"; exit 130' HUP INT TERM
   set_state running "Starting upgrade"
   : >"$LOG"
   printf '\e[1;38;2;67;160;146m▌ FORGE // SYSTEM UPDATE\e[0m\n\n'
@@ -133,6 +143,7 @@ cmd_run() {
 }
 
 cmd_waybar() {
+  reconcile
   local n=0 state
   if [[ -f "$LIST" ]]; then
     n=$(grep -o '"name"' "$LIST" | wc -l)
@@ -153,7 +164,8 @@ case "${1:-check}" in
   check)  cmd_check ;;
   run)    cmd_run ;;
   apply)  cmd_apply ;;
-  status) cat "$STATE" 2>/dev/null || echo '{"state":"idle","since":0,"message":""}' ;;
+  reconcile) reconcile ;;
+  status) reconcile; cat "$STATE" 2>/dev/null || echo '{"state":"idle","since":0,"message":""}' ;;
   waybar) cmd_waybar ;;
   *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
