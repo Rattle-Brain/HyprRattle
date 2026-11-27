@@ -1,0 +1,9 @@
+adom-noteye
+dracula-gtk-theme
+nordic-theme-git
+numix-icon-theme-git
+sweet-theme-git
+wash
+yay-git
+yay-git-debug
+zen-browser-bin

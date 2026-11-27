@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# forge-year — percentage of the current year elapsed, with a progress bar.
+#
+# Runs once a day (systemd user timer, see forge-year.timer) and at login.
+# Writes the result to ~/.cache/forge/year.json so the desktop widget and
+# waybar can read it without recomputing.
+#
+#   forge-year            print the bar and update the cache
+#   forge-year --quiet    update the cache only
+#   forge-year --json     print the cached json
+#   forge-year --waybar   json for a waybar custom module
+#   forge-year --width N  bar width in cells (default 40)
+set -euo pipefail
+
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/forge"
+OUT="$CACHE/year.json"
+WIDTH=40
+QUIET=0
+
+while (($#)); do
+  case "$1" in
+    -q|--quiet) QUIET=1 ;;
+    --json) cat "$OUT" 2>/dev/null || { "$0" --quiet && cat "$OUT"; }; exit ;;
+    --waybar)
+      [[ -f "$OUT" ]] || "$0" --quiet
+      sed -E 's/.*"percent":([0-9.]+),"day":([0-9]+),"days":([0-9]+).*/{"text":"YR \1%","tooltip":"Day \2 of \3"}/' "$OUT"
+      exit ;;
+    -w|--width) WIDTH="$2"; shift ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+year=$(date +%Y)
+now=$(date +%s)
+start=$(date -d "${year}-01-01 00:00:00" +%s)
+end=$(date -d "$((year + 1))-01-01 00:00:00" +%s)
+day=$(( 10#$(date +%j) ))
+days=$(( (end - start) / 86400 ))
+
+pct=$(awk -v n="$now" -v s="$start" -v e="$end" 'BEGIN { printf "%.2f", (n - s) * 100 / (e - s) }')
+
+mkdir -p "$CACHE"
+tmp=$(mktemp "$CACHE/.year.XXXX")
+printf '{"year":%d,"percent":%s,"day":%d,"days":%d,"updated":%d}\n' \
+  "$year" "$pct" "$day" "$days" "$now" >"$tmp"
+mv "$tmp" "$OUT"
+
+((QUIET)) && exit 0
+
+filled=$(awk -v p="$pct" -v w="$WIDTH" 'BEGIN { printf "%d", p * w / 100 }')
+bar=""
+for ((i = 0; i < WIDTH; i++)); do
+  if ((i < filled)); then bar+="█"; else bar+="░"; fi
+done
+
+if [[ -t 1 ]]; then
+  printf '\e[38;2;114;174;191m%s\e[0m  \e[1m%s\e[0m  \e[38;2;67;160;146m%6s%%\e[0m  \e[2mday %d/%d\e[0m\n' \
+    "$year" "$bar" "$pct" "$day" "$days"
+else
+  printf '%s  %s  %6s%%  day %d/%d\n' "$year" "$bar" "$pct" "$day" "$days"
+fi

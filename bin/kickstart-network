@@ -1,0 +1,35 @@
+#!/bin/bash
+
+DEVICE="wlan0"
+ADAPTER="phy0"
+
+NETWORK_STATUS=$(nmcli d show $DEVICE | grep "GENERAL.STATE")
+if [ -z "$NETWORK_STATUS" ]; then
+  echo "Network check failed with error"
+  exit 1
+fi
+
+if [[ $NETWORK_STATUS == *"100"* ]]; then
+  echo "Wifi is set on interface ${DEVICE}. Doing nothing"
+  exit 0
+fi
+
+echo "Wifi is not properly configured. Initializing startup protocol..."
+
+err_msg=$(iwctl adapter $ADAPTER set-property Powered on)
+
+if ! [ -z "$err_msg" ]; then
+  echo "Setting up the adapter failed with error: ${err_msg}"
+  exit 1
+fi
+
+echo "Physical adapter has been configured!"
+
+err_msg=$(iwctl device $DEVICE set-property Powered on)
+if ! [ -z "$err_msg" ]; then
+  echo "Setting up the device failed with error: ${err_msg}"
+  exit 1
+fi
+
+echo "Adapter has been configured!"
+

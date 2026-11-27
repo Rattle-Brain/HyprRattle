@@ -1,0 +1,6 @@
+[Unit]
+Description=Forge: compute year-progress percentage
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/forge-year --quiet

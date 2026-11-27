@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# machine-local state never belongs in the repo
+/local/
+# nvim plugin lockfile churn is fine to commit; btop rewrites its conf on exit

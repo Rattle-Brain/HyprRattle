@@ -1,0 +1,13 @@
+[Unit]
+Description=Forge: refresh year-progress once a day and at login
+
+[Timer]
+# shortly after login / boot
+OnStartupSec=10s
+# every day just after midnight; Persistent catches up after suspend/poweroff
+OnCalendar=*-*-* 00:00:30
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

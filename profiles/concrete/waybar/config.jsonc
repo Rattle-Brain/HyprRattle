@@ -1,0 +1,136 @@
+// CONCRETE — waybar
+{
+  "layer": "top",
+  "position": "top",
+  "mode": "dock",
+  "height": 30,
+  "margin-top": 8,
+  "margin-left": 12,
+  "margin-right": 12,
+  "spacing": 0,
+  "reload_style_on_change": true,
+
+  "modules-left": ["custom/mark", "hyprland/workspaces", "hyprland/window"],
+  "modules-center": ["clock"],
+  "modules-right": [
+    "custom/year",
+    "cpu",
+    "memory",
+    "network",
+    "custom/updates",
+    "pulseaudio",
+    "backlight",
+    "battery",
+    "tray",
+    "custom/power"
+  ],
+
+  "custom/mark": {
+    "format": "\uf303",
+    "tooltip-format": "Peek desk (SUPER+D)",
+    "on-click": "~/.local/bin/forge-desk --peek",
+    "on-click-right": "rofi -show drun"
+  },
+
+  "hyprland/workspaces": {
+    "format": "{id}",
+    "on-scroll-up": "hyprctl dispatch 'hl.dsp.focus({workspace=\"e-1\"})'",
+    "on-scroll-down": "hyprctl dispatch 'hl.dsp.focus({workspace=\"e+1\"})'",
+    "persistent-workspaces": { "*": 5 }
+  },
+
+  "hyprland/window": {
+    "format": "{title}",
+    "max-length": 60,
+    "separate-outputs": true,
+    "rewrite": { "": "—" }
+  },
+
+  "clock": {
+    "format": "{:%H:%M  <span color='#6b7d83'>%a %d %b</span>}",
+    "tooltip-format": "<tt>{calendar}</tt>",
+    "calendar": {
+      "mode": "month",
+      "weeks-pos": "left",
+      "format": {
+        "months": "<span color='#72aebf'><b>{}</b></span>",
+        "weekdays": "<span color='#6b7d83'>{}</span>",
+        "weeks": "<span color='#3d4c53'>W{}</span>",
+        "today": "<span color='#141b1f' background='#43a092'><b>{}</b></span>"
+      }
+    },
+    "actions": { "on-click-right": "mode", "on-scroll-up": "shift_up", "on-scroll-down": "shift_down" }
+  },
+
+  "custom/year": {
+    "exec": "~/.local/bin/forge-year --waybar",
+    "return-type": "json",
+    "interval": 600
+  },
+
+  "cpu": {
+    "format": "<span color='#6b7d83'>CPU</span> {usage:>2}%",
+    "interval": 2,
+    "states": { "warning": 70, "critical": 90 },
+    "on-click": "kitty --class forge-float -e btop"
+  },
+
+  "memory": {
+    "format": "<span color='#6b7d83'>MEM</span> {percentage:>2}%",
+    "tooltip-format": "{used:0.1f} / {total:0.1f} GiB used",
+    "interval": 5,
+    "states": { "warning": 75, "critical": 90 }
+  },
+
+  "network": {
+    "format-wifi": "<span color='#6b7d83'>NET</span> {signalStrength}%",
+    "format-ethernet": "<span color='#6b7d83'>NET</span> ETH",
+    "format-linked": "<span color='#6b7d83'>NET</span> LINK",
+    "format-disconnected": "<span color='#6b7d83'>NET</span> OFF",
+    "tooltip-format-wifi": "{essid}  ·  {ipaddr}\n↓ {bandwidthDownBytes}  ↑ {bandwidthUpBytes}",
+    "tooltip-format-ethernet": "{ifname}  ·  {ipaddr}\n↓ {bandwidthDownBytes}  ↑ {bandwidthUpBytes}",
+    "interval": 3,
+    "on-click": "kitty --class forge-float -e nmtui"
+  },
+
+  "custom/updates": {
+    "exec": "~/.local/bin/forge-update waybar",
+    "return-type": "json",
+    "interval": 300,
+    "signal": 8,
+    "on-click": "~/.local/bin/forge-update run",
+    "on-click-right": "~/.local/bin/forge-update check"
+  },
+
+  "pulseaudio": {
+    "format": "<span color='#6b7d83'>VOL</span> {volume}%",
+    "format-muted": "<span color='#6b7d83'>VOL</span> MUTE",
+    "tooltip-format": "{desc}",
+    "scroll-step": 5,
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    "on-click-right": "pavucontrol"
+  },
+
+  "backlight": {
+    "format": "<span color='#6b7d83'>LUM</span> {percent}%",
+    "on-scroll-up": "brightnessctl -e4 -n2 set 5%+",
+    "on-scroll-down": "brightnessctl -e4 -n2 set 5%-"
+  },
+
+  "battery": {
+    "format": "<span color='#6b7d83'>BAT</span> {capacity}%",
+    "format-charging": "<span color='#6b7d83'>BAT</span> {capacity}%+",
+    "format-plugged": "<span color='#6b7d83'>BAT</span> {capacity}%=",
+    "tooltip-format": "{timeTo}",
+    "states": { "warning": 25, "critical": 12 },
+    "interval": 10
+  },
+
+  "tray": { "icon-size": 14, "spacing": 8 },
+
+  "custom/power": {
+    "format": "⏻",
+    "tooltip": false,
+    "on-click": "~/.local/bin/forge-power"
+  }
+}

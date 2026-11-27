@@ -1,0 +1,724 @@
+#!/usr/bin/env python3
+"""forge-displays — graphical monitor layout editor for Hyprland (Lua config).
+
+Drag monitors to arrange them, pick resolution / refresh / scale / rotation,
+choose which screen hosts the desktop widgets, then APPLY (live, with a
+15 second "keep or revert" safety timer) and SAVE.
+
+State lives outside the dotfiles repo, because it is machine specific:
+    ~/.config/forge/displays.json   source of truth (remembers unplugged outputs)
+    ~/.config/forge/monitors.lua    generated; hyprland.lua dofile()s it
+    ~/.config/forge/desk.json       "monitor" key used by forge-desk
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango  # noqa: E402
+
+CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "forge"
+STATE = CONF / "displays.json"
+LUA = CONF / "monitors.lua"
+DESK = CONF / "desk.json"
+BIN = Path(__file__).resolve().parent
+
+SCALES = [0.5, 0.75, 1.0, 1.25, 1.333333, 1.5, 1.6, 1.666667, 1.75, 2.0, 2.5, 3.0]
+TRANSFORMS = ["Normal", "90°", "180°", "270°", "Flipped", "Flipped 90°",
+              "Flipped 180°", "Flipped 270°"]
+SNAP = 48  # logical px
+
+CSS = b"""
+* { font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace; }
+window.forge { background-color: #11171a; color: #d3e0e3; }
+.title { font-size: 15px; font-weight: 800; letter-spacing: 6px; color: #e6eef0; }
+.sub   { font-size: 10px; letter-spacing: 2px; color: #6b7d83; }
+.k     { font-size: 10px; font-weight: 700; letter-spacing: 2px; color: #6b7d83; }
+.name  { font-size: 20px; font-weight: 300; color: #e6eef0; }
+.panel { background-color: #161d21; border: 1px solid rgba(114,174,191,0.14);
+         border-top: 2px solid #43a092; padding: 16px; }
+.canvas-frame { border: 1px solid rgba(114,174,191,0.14); background-color: #0d1214; }
+.status { font-size: 10px; letter-spacing: 1px; color: #9fb2b8; }
+.warn { color: #d08770; }
+
+button { background-image: none; background-color: transparent; box-shadow: none;
+         border: 1px solid rgba(114,174,191,0.35); border-radius: 0; padding: 6px 16px;
+         text-shadow: none; -gtk-icon-shadow: none; }
+button label { font-size: 10px; font-weight: 800; letter-spacing: 2px; color: #9fb2b8; }
+button:hover { background-color: rgba(114,174,191,0.15); }
+button.primary { background-color: #43a092; border-color: #43a092; }
+button.primary label { color: #0f1417; }
+button.primary:hover { background-color: #58b8a9; }
+button:disabled { opacity: 0.4; }
+
+combobox button, combobox box { padding: 2px 8px; }
+combobox * { color: #d3e0e3; font-size: 11px; }
+menu, .menu, popover { background-color: #161d21; border: 1px solid #2d3c45; }
+menuitem:hover { background-color: #2d3c45; }
+switch { background-image: none; background-color: #1f2a2f; border: 1px solid #3d4c53;
+         border-radius: 0; }
+switch:checked { background-color: #43a092; }
+switch slider { background-image: none; background-color: #d3e0e3; border-radius: 0;
+                border: none; min-width: 20px; min-height: 18px; }
+checkbutton label { font-size: 11px; color: #d3e0e3; }
+check { border-radius: 0; background-image: none; border: 1px solid #3d4c53;
+        background-color: #1f2a2f; }
+check:checked { background-color: #43a092; }
+.ident { background-color: rgba(17,23,26,0.88); border: 3px solid #43a092; padding: 30px 60px; }
+.ident label { font-size: 72px; font-weight: 200; color: #e6eef0; }
+.ident .sub { font-size: 14px; }
+"""
+
+
+# ════════════════════════════════════════════════════════════ hyprland ═══
+def hypr(cmd):
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    path = f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/hypr/{sig}/.socket.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.connect(path)
+        s.sendall(cmd.encode())
+        buf = b""
+        while chunk := s.recv(65536):
+            buf += chunk
+    return buf.decode()
+
+
+def hypr_eval(lua):
+    # hyprctl would parse a leading "--" (Lua comment) as a flag: strip comments
+    code = "\n".join(ln for ln in lua.splitlines() if ln.strip() and not ln.lstrip().startswith("--"))
+    return subprocess.run(["hyprctl", "eval", code], capture_output=True, text=True).stdout
+
+
+def parse_mode(m):
+    """'1920x1080@60.01Hz' -> (1920, 1080, 60.01)"""
+    m = m.replace("Hz", "")
+    res, _, hz = m.partition("@")
+    w, _, h = res.partition("x")
+    return int(w), int(h), float(hz or 60)
+
+
+def fmt_mode(w, h, hz):
+    return f"{w}x{h}@{hz:.2f}"
+
+
+class Output:
+    def __init__(self, name, desc="", modes=(), connected=True):
+        self.name, self.desc, self.connected = name, desc, connected
+        self.modes = list(modes)
+        self.enabled = True
+        self.mode = None  # (w, h, hz)
+        self.x = self.y = 0
+        self.scale = 1.0
+        self.transform = 0
+
+    def logical(self):
+        w, h, _ = self.mode or (1920, 1080, 60)
+        if self.transform % 2:
+            w, h = h, w
+        return round(w / self.scale), round(h / self.scale)
+
+    def to_json(self):
+        return {"enabled": self.enabled, "mode": fmt_mode(*self.mode) if self.mode else "preferred",
+                "x": self.x, "y": self.y, "scale": self.scale,
+                "transform": self.transform, "description": self.desc}
+
+    def to_lua(self):
+        if not self.enabled:
+            return f'hl.monitor({{ output = "{self.name}", disabled = true }})'
+        mode = fmt_mode(*self.mode) if self.mode else "preferred"
+        scale = f"{self.scale:.6g}"
+        return (f'hl.monitor({{ output = "{self.name}", mode = "{mode}", '
+                f'position = "{self.x}x{self.y}", scale = {scale}, '
+                f'transform = {self.transform} }})')
+
+    def clone(self):
+        o = Output(self.name, self.desc, self.modes, self.connected)
+        o.__dict__.update({k: v for k, v in self.__dict__.items() if k != "modes"})
+        o.modes = list(self.modes)
+        return o
+
+
+def load_outputs():
+    live = json.loads(hypr("j/monitors all") or "[]")
+    saved = {}
+    try:
+        saved = json.loads(STATE.read_text()).get("outputs", {})
+    except (OSError, ValueError):
+        pass
+    outs = {}
+    for m in live:
+        modes = []
+        for s in m.get("availableModes", []):
+            try:
+                modes.append(parse_mode(s))
+            except ValueError:
+                pass
+        o = Output(m["name"], m.get("description", ""), modes)
+        o.enabled = not m.get("disabled", False)
+        o.mode = (m["width"], m["height"], round(m["refreshRate"], 2))
+        o.x, o.y = m["x"], m["y"]
+        o.scale = float(m.get("scale", 1))
+        o.transform = int(m.get("transform", 0))
+        if o.mode not in o.modes and o.modes:
+            # pick the closest advertised mode so the combo has a match
+            o.mode = min(o.modes, key=lambda md: (abs(md[0] - o.mode[0]) + abs(md[1] - o.mode[1]),
+                                                   abs(md[2] - o.mode[2])))
+        outs[o.name] = o
+    for name, d in saved.items():
+        if name in outs:
+            continue
+        o = Output(name, d.get("description", ""), connected=False)
+        o.enabled = d.get("enabled", True)
+        try:
+            o.mode = parse_mode(d["mode"]) if d.get("mode", "preferred") != "preferred" else None
+        except ValueError:
+            o.mode = None
+        o.x, o.y = d.get("x", 0), d.get("y", 0)
+        o.scale = d.get("scale", 1.0)
+        o.transform = d.get("transform", 0)
+        outs[name] = o
+    return outs
+
+
+def generate_lua(outs):
+    lines = ["-- Generated by forge-displays. Edit with the GUI (SUPER+SHIFT+P)",
+             "-- or by hand; the GUI rewrites this file on save.", ""]
+    for o in sorted(outs.values(), key=lambda o: (not o.connected, o.x, o.y)):
+        lines.append(o.to_lua())
+    lines += ["", "-- anything not listed above: sensible automatic placement",
+              'hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })', ""]
+    return "\n".join(lines)
+
+
+# ══════════════════════════════════════════════════════════════ canvas ═══
+class Layout(Gtk.DrawingArea):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.set_size_request(720, 330)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
+                        Gdk.EventMask.POINTER_MOTION_MASK)
+        self.connect("draw", self.on_draw)
+        self.connect("button-press-event", self.on_press)
+        self.connect("button-release-event", self.on_release)
+        self.connect("motion-notify-event", self.on_motion)
+        self.drag = None
+        self.view = (0.1, 0, 0)  # scale, offset x, offset y
+
+    def visible(self):
+        return [o for o in self.win.outs.values() if o.connected]
+
+    def compute_view(self):
+        outs = [o for o in self.visible() if o.enabled] or self.visible()
+        if not outs:
+            return
+        minx = min(o.x for o in outs)
+        miny = min(o.y for o in outs)
+        maxx = max(o.x + o.logical()[0] for o in outs)
+        maxy = max(o.y + o.logical()[1] for o in outs)
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        pad = 60
+        bw, bh = max(maxx - minx, 1), max(maxy - miny, 1)
+        # leave room to drag: treat bounds as 1.6x
+        s = min((w - 2 * pad) / (bw * 1.6), (h - 2 * pad) / (bh * 1.6))
+        ox = (w - bw * s) / 2 - minx * s
+        oy = (h - bh * s) / 2 - miny * s
+        self.view = (s, ox, oy)
+
+    def rect(self, o):
+        s, ox, oy = self.view
+        lw, lh = o.logical()
+        return ox + o.x * s, oy + o.y * s, lw * s, lh * s
+
+    def on_draw(self, _w, cr):
+        if not self.drag:
+            self.compute_view()
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        cr.set_source_rgb(0.05, 0.07, 0.08)
+        cr.paint()
+        # blueprint grid
+        cr.set_line_width(1)
+        cr.set_source_rgba(0.45, 0.68, 0.75, 0.05)
+        for x in range(0, w, 24):
+            cr.move_to(x + 0.5, 0)
+            cr.line_to(x + 0.5, h)
+        for y in range(0, h, 24):
+            cr.move_to(0, y + 0.5)
+            cr.line_to(w, y + 0.5)
+        cr.stroke()
+
+        for o in sorted(self.visible(), key=lambda o: o is self.win.sel):
+            x, y, rw, rh = self.rect(o)
+            sel = o is self.win.sel
+            if o.enabled:
+                cr.set_source_rgba(0.16, 0.2, 0.22, 0.95)
+            else:
+                cr.set_source_rgba(0.1, 0.12, 0.13, 0.7)
+            cr.rectangle(x, y, rw, rh)
+            cr.fill()
+            # hard offset shadow (brutalist)
+            cr.set_source_rgba(0, 0, 0, 0.35)
+            cr.rectangle(x + rw, y + 6, 6, rh)
+            cr.rectangle(x + 6, y + rh, rw, 6)
+            cr.fill()
+            cr.set_line_width(3 if sel else 1)
+            if sel:
+                cr.set_source_rgb(0.26, 0.63, 0.57)
+            else:
+                cr.set_source_rgba(0.45, 0.68, 0.75, 0.45)
+            if not o.enabled:
+                cr.set_dash([6, 4])
+            cr.rectangle(x + 0.5, y + 0.5, rw - 1, rh - 1)
+            cr.stroke()
+            cr.set_dash([])
+            # desk marker
+            if o.name == self.win.desk_monitor:
+                cr.set_source_rgb(0.26, 0.63, 0.57)
+                cr.rectangle(x, y, rw, 4)
+                cr.fill()
+            # labels
+            cr.select_font_face("JetBrains Mono", 0, 1)
+            cr.set_font_size(max(10, min(18, rw / 10)))
+            cr.set_source_rgb(0.9, 0.93, 0.94) if o.enabled else cr.set_source_rgb(0.4, 0.45, 0.47)
+            cr.move_to(x + 10, y + 26)
+            cr.show_text(o.name)
+            cr.select_font_face("JetBrains Mono", 0, 0)
+            cr.set_font_size(10)
+            cr.set_source_rgba(0.6, 0.7, 0.72, 0.9)
+            lw, lh = o.logical()
+            info = "DISABLED" if not o.enabled else f"{lw}x{lh}  ·  {o.x},{o.y}"
+            cr.move_to(x + 10, y + 44)
+            cr.show_text(info)
+            if o.mode and o.enabled:
+                cr.move_to(x + 10, y + 58)
+                cr.show_text(f"{o.mode[2]:.0f}Hz  ·  x{o.scale:g}")
+        return False
+
+    def hit(self, ex, ey):
+        for o in sorted(self.visible(), key=lambda o: o is not self.win.sel):
+            x, y, rw, rh = self.rect(o)
+            if x <= ex <= x + rw and y <= ey <= y + rh:
+                return o
+        return None
+
+    def on_press(self, _w, ev):
+        o = self.hit(ev.x, ev.y)
+        if o:
+            self.win.select(o)
+            if o.enabled:
+                self.drag = (o, ev.x, ev.y, o.x, o.y)
+        self.queue_draw()
+
+    def on_motion(self, _w, ev):
+        if not self.drag:
+            o = self.hit(ev.x, ev.y)
+            win = self.get_window()
+            if win:
+                cur = Gdk.Cursor.new_from_name(self.get_display(), "grab" if o else "default")
+                win.set_cursor(cur)
+            return
+        o, sx, sy, ox, oy = self.drag
+        s = self.view[0]
+        nx = ox + (ev.x - sx) / s
+        ny = oy + (ev.y - sy) / s
+        o.x, o.y = self.snap(o, nx, ny)
+        self.win.refresh_status()
+        self.queue_draw()
+
+    def on_release(self, _w, _ev):
+        if self.drag:
+            self.drag = None
+            self.win.normalize()
+            self.win.mark_dirty()
+            self.queue_draw()
+
+    def snap(self, o, nx, ny):
+        lw, lh = o.logical()
+        best_x, best_y = (SNAP, round(nx)), (SNAP, round(ny))
+        for p in self.visible():
+            if p is o or not p.enabled:
+                continue
+            pw, ph = p.logical()
+            for cand in (p.x - lw, p.x + pw, p.x, p.x + pw - lw):
+                d = abs(nx - cand)
+                if d < best_x[0]:
+                    best_x = (d, cand)
+            for cand in (p.y - lh, p.y + ph, p.y, p.y + ph - lh):
+                d = abs(ny - cand)
+                if d < best_y[0]:
+                    best_y = (d, cand)
+        return int(best_x[1]), int(best_y[1])
+
+
+# ═══════════════════════════════════════════════════════════════ window ═══
+def lbl(text, cls, xalign=0.0):
+    w = Gtk.Label(label=text)
+    w.set_xalign(xalign)
+    w.get_style_context().add_class(cls)
+    return w
+
+
+def btn(text, cb, primary=False):
+    b = Gtk.Button(label=text)
+    b.set_can_focus(False)
+    if primary:
+        b.get_style_context().add_class("primary")
+    b.connect("clicked", lambda *_: cb())
+    return b
+
+
+class Displays(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(application=app, title="Forge Displays")
+        self.get_style_context().add_class("forge")
+        self.set_default_size(1040, 560)
+        self.set_wmclass("forge-displays", "forge-displays")
+        self.outs = load_outputs()
+        self.saved_lua = generate_lua(self.outs)
+        self.snapshot = {k: v.clone() for k, v in self.outs.items()}
+        try:
+            self.desk_monitor = json.loads(DESK.read_text()).get("monitor")
+        except (OSError, ValueError):
+            self.desk_monitor = None
+        if self.desk_monitor not in self.outs:
+            conn = [o for o in self.outs.values() if o.connected]
+            self.desk_monitor = conn[0].name if conn else None
+        self.sel = None
+        self._loading = False
+        self.dirty = False
+        self.build()
+        first = next((o for o in self.outs.values() if o.connected), None)
+        if first:
+            self.select(first)
+        self.refresh_status()
+
+    def build(self):
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        root.set_border_width(22)
+        self.add(root)
+
+        head = Gtk.Box(spacing=12)
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tb.pack_start(lbl("DISPLAYS", "title"), False, False, 0)
+        tb.pack_start(lbl("DRAG TO ARRANGE  ·  EDGES SNAP  ·  CLICK TO SELECT", "sub"), False, False, 0)
+        head.pack_start(tb, False, False, 0)
+        head.pack_end(btn("IDENTIFY", self.identify), False, False, 0)
+        root.pack_start(head, False, False, 0)
+
+        body = Gtk.Box(spacing=14)
+        frame = Gtk.Box()
+        frame.get_style_context().add_class("canvas-frame")
+        self.canvas = Layout(self)
+        frame.pack_start(self.canvas, True, True, 0)
+        body.pack_start(frame, True, True, 0)
+
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        panel.get_style_context().add_class("panel")
+        panel.set_size_request(290, -1)
+        self.p_name = lbl("—", "name")
+        self.p_desc = lbl("", "sub")
+        self.p_desc.set_ellipsize(Pango.EllipsizeMode.END)
+        self.p_desc.set_max_width_chars(34)
+        panel.pack_start(self.p_name, False, False, 0)
+        panel.pack_start(self.p_desc, False, False, 0)
+
+        g = Gtk.Grid(column_spacing=12, row_spacing=12)
+        g.set_margin_top(10)
+        self.sw_enabled = Gtk.Switch()
+        self.sw_enabled.set_halign(Gtk.Align.START)
+        self.sw_enabled.connect("notify::active", self.on_enabled)
+        self.cb_mode = Gtk.ComboBoxText()
+        self.cb_mode.connect("changed", self.on_mode)
+        self.cb_scale = Gtk.ComboBoxText()
+        for sc in SCALES:
+            self.cb_scale.append(str(sc), f"{sc:g}x  ({round(100 * sc)}%)")
+        self.cb_scale.connect("changed", self.on_scale)
+        self.cb_rot = Gtk.ComboBoxText()
+        for i, t in enumerate(TRANSFORMS):
+            self.cb_rot.append(str(i), t)
+        self.cb_rot.connect("changed", self.on_rot)
+        self.ck_desk = Gtk.CheckButton(label="Desktop widgets here")
+        self.ck_desk.connect("toggled", self.on_desk)
+        self.sp_x = Gtk.SpinButton.new_with_range(-20000, 20000, 1)
+        self.sp_y = Gtk.SpinButton.new_with_range(-20000, 20000, 1)
+        self.sp_x.connect("value-changed", self.on_pos)
+        self.sp_y.connect("value-changed", self.on_pos)
+        pos = Gtk.Box(spacing=6)
+        pos.pack_start(self.sp_x, True, True, 0)
+        pos.pack_start(self.sp_y, True, True, 0)
+        for r, (k, w) in enumerate((("ENABLED", self.sw_enabled), ("MODE", self.cb_mode),
+                                    ("SCALE", self.cb_scale), ("ROTATION", self.cb_rot),
+                                    ("POSITION", pos))):
+            g.attach(lbl(k, "k"), 0, r, 1, 1)
+            w.set_hexpand(True)
+            g.attach(w, 1, r, 1, 1)
+        panel.pack_start(g, False, False, 0)
+        panel.pack_start(self.ck_desk, False, False, 6)
+        body.pack_start(panel, False, False, 0)
+        root.pack_start(body, True, True, 0)
+
+        foot = Gtk.Box(spacing=10)
+        self.status = lbl("", "status")
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        foot.pack_start(self.status, True, True, 0)
+        self.b_revert = btn("RESET", self.reset)
+        self.b_apply = btn("APPLY", self.apply)
+        self.b_save = btn("SAVE", self.save, primary=True)
+        for b in (self.b_save, self.b_apply, self.b_revert):
+            foot.pack_end(b, False, False, 0)
+        root.pack_start(foot, False, False, 0)
+
+    # ── selection / editing ───────────────────────────────────────────
+    def select(self, o):
+        self.sel = o
+        self._loading = True
+        self.p_name.set_text(o.name)
+        self.p_desc.set_text((o.desc or "unknown display").upper())
+        self.sw_enabled.set_active(o.enabled)
+        self.cb_mode.remove_all()
+        modes = sorted(set(o.modes), key=lambda m: (-m[0] * m[1], -m[2]))
+        for m in modes:
+            self.cb_mode.append(fmt_mode(*m), f"{m[0]}×{m[1]}  @ {m[2]:.2f} Hz")
+        if o.mode:
+            self.cb_mode.set_active_id(fmt_mode(*o.mode))
+        closest = min(SCALES, key=lambda s: abs(s - o.scale))
+        self.cb_scale.set_active_id(str(closest))
+        self.cb_rot.set_active_id(str(o.transform))
+        self.sp_x.set_value(o.x)
+        self.sp_y.set_value(o.y)
+        self.ck_desk.set_active(o.name == self.desk_monitor)
+        for w in (self.cb_mode, self.cb_scale, self.cb_rot, self.sp_x, self.sp_y):
+            w.set_sensitive(o.enabled)
+        self._loading = False
+        self.canvas.queue_draw()
+
+    def edit(fn):
+        def wrap(self, *a):
+            if self._loading or not self.sel:
+                return
+            fn(self, *a)
+            self.mark_dirty()
+            self.canvas.queue_draw()
+        return wrap
+
+    @edit
+    def on_enabled(self, sw, _p):
+        if not sw.get_active() and sum(o.enabled for o in self.outs.values() if o.connected) <= 1:
+            self._loading = True
+            sw.set_active(True)
+            self._loading = False
+            self.flash("At least one display must stay enabled.", warn=True)
+            return
+        self.sel.enabled = sw.get_active()
+        self.select(self.sel)
+
+    @edit
+    def on_mode(self, cb):
+        mid = cb.get_active_id()
+        if mid:
+            self.sel.mode = parse_mode(mid)
+
+    @edit
+    def on_scale(self, cb):
+        sid = cb.get_active_id()
+        if sid:
+            self.sel.scale = float(sid)
+
+    @edit
+    def on_rot(self, cb):
+        rid = cb.get_active_id()
+        if rid:
+            self.sel.transform = int(rid)
+
+    @edit
+    def on_pos(self, _sp):
+        self.sel.x = int(self.sp_x.get_value())
+        self.sel.y = int(self.sp_y.get_value())
+
+    @edit
+    def on_desk(self, ck):
+        if ck.get_active():
+            self.desk_monitor = self.sel.name
+
+    def normalize(self):
+        live = [o for o in self.outs.values() if o.connected and o.enabled]
+        if not live:
+            return
+        mx, my = min(o.x for o in live), min(o.y for o in live)
+        for o in live:
+            o.x -= mx
+            o.y -= my
+        if self.sel:
+            self._loading = True
+            self.sp_x.set_value(self.sel.x)
+            self.sp_y.set_value(self.sel.y)
+            self._loading = False
+
+    def overlaps(self):
+        live = [o for o in self.outs.values() if o.connected and o.enabled]
+        bad = []
+        for i, a in enumerate(live):
+            aw, ah = a.logical()
+            for b in live[i + 1:]:
+                bw, bh = b.logical()
+                if a.x < b.x + bw and b.x < a.x + aw and a.y < b.y + bh and b.y < a.y + ah:
+                    bad.append(f"{a.name}/{b.name}")
+        return bad
+
+    def mark_dirty(self):
+        self.dirty = True
+        self.refresh_status()
+
+    def refresh_status(self):
+        bad = self.overlaps()
+        if bad:
+            self.flash("OVERLAP: " + ", ".join(bad) + " — move displays apart", warn=True)
+        else:
+            n = sum(o.connected for o in self.outs.values())
+            m = sum(not o.connected for o in self.outs.values())
+            extra = f"  ·  {m} remembered (unplugged)" if m else ""
+            state = "UNSAVED CHANGES" if self.dirty else "IN SYNC"
+            self.flash(f"{n} CONNECTED{extra}  ·  {state}")
+        self.b_apply.set_sensitive(not bad)
+        self.b_save.set_sensitive(not bad)
+
+    def flash(self, text, warn=False):
+        self.status.set_text(text)
+        ctx = self.status.get_style_context()
+        (ctx.add_class if warn else ctx.remove_class)("warn")
+
+    # ── actions ───────────────────────────────────────────────────────
+    def apply(self, then=None):
+        lua = generate_lua(self.outs)
+        hypr_eval(lua)
+        self.confirm(then)
+
+    def confirm(self, then):
+        dlg = Gtk.Dialog(transient_for=self, modal=True)
+        dlg.set_decorated(False)
+        dlg.get_style_context().add_class("forge")
+        area = dlg.get_content_area()
+        area.set_border_width(24)
+        area.set_spacing(10)
+        area.pack_start(lbl("KEEP THIS LAYOUT?", "title"), False, False, 0)
+        cd = lbl("", "sub")
+        area.pack_start(cd, False, False, 0)
+        dlg.add_button("REVERT", Gtk.ResponseType.CANCEL)
+        keep = dlg.add_button("KEEP", Gtk.ResponseType.OK)
+        keep.get_style_context().add_class("primary")
+        left = [15]
+
+        def tick():
+            left[0] -= 1
+            cd.set_text(f"REVERTING IN {left[0]} S")
+            if left[0] <= 0:
+                dlg.response(Gtk.ResponseType.CANCEL)
+                return False
+            return True
+        cd.set_text("REVERTING IN 15 S")
+        src = GLib.timeout_add_seconds(1, tick)
+        dlg.show_all()
+        resp = dlg.run()
+        GLib.source_remove(src) if left[0] > 0 else None
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK:
+            self.flash("APPLIED (live). SAVE to make it permanent.")
+            if then:
+                then()
+        else:
+            hypr_eval(self.saved_lua)
+            self.flash("REVERTED", warn=True)
+
+    def save(self):
+        def write():
+            CONF.mkdir(parents=True, exist_ok=True)
+            lua = generate_lua(self.outs)
+            LUA.write_text(lua)
+            STATE.write_text(json.dumps(
+                {"outputs": {n: o.to_json() for n, o in self.outs.items()}}, indent=2))
+            try:
+                desk = json.loads(DESK.read_text())
+            except (OSError, ValueError):
+                desk = {}
+            changed_desk = desk.get("monitor") != self.desk_monitor
+            desk["monitor"] = self.desk_monitor
+            DESK.write_text(json.dumps(desk, indent=2))
+            self.saved_lua = lua
+            self.snapshot = {k: v.clone() for k, v in self.outs.items()}
+            self.dirty = False
+            self.refresh_status()
+            self.flash(f"SAVED → {LUA}")
+            if changed_desk:
+                subprocess.Popen(["sh", "-c", f'"{BIN}/forge-desk" --quit; sleep 0.5; '
+                                  f'setsid -f "{BIN}/forge-desk" >/dev/null 2>&1'])
+        if generate_lua(self.outs) != self.saved_lua:
+            self.apply(then=write)
+        else:
+            write()
+
+    def reset(self):
+        self.outs = {k: v.clone() for k, v in self.snapshot.items()}
+        self.dirty = False
+        sel = self.outs.get(self.sel.name) if self.sel else None
+        if sel:
+            self.select(sel)
+        self.refresh_status()
+        self.canvas.queue_draw()
+
+    def identify(self):
+        disp = Gdk.Display.get_default()
+        live = {(o.x, o.y): o for o in self.outs.values() if o.connected and o.enabled}
+        wins = []
+        for i in range(disp.get_n_monitors()):
+            gm = disp.get_monitor(i)
+            g = gm.get_geometry()
+            o = live.get((g.x, g.y))
+            w = Gtk.Window()
+            GtkLayerShell.init_for_window(w)
+            GtkLayerShell.set_layer(w, GtkLayerShell.Layer.OVERLAY)
+            GtkLayerShell.set_namespace(w, "forge-identify")
+            GtkLayerShell.set_monitor(w, gm)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            box.get_style_context().add_class("ident")
+            box.pack_start(lbl(o.name if o else gm.get_model() or f"#{i}", "x", 0.5), False, False, 0)
+            box.pack_start(lbl((o.desc if o else "").upper(), "sub", 0.5), False, False, 0)
+            w.add(box)
+            w.show_all()
+            wins.append(w)
+        GLib.timeout_add(2500, lambda: ([w.destroy() for w in wins], False)[1])
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="dev.forge.displays")
+
+    def do_activate(self):
+        if self.get_windows():
+            self.get_windows()[0].present()
+            return
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        Displays(self).show_all()
+
+
+if __name__ == "__main__":
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__)
+        sys.exit(0)
+    if "--generate" in sys.argv:  # headless: write monitors.lua from current state
+        outs = load_outputs()
+        CONF.mkdir(parents=True, exist_ok=True)
+        LUA.write_text(generate_lua(outs))
+        STATE.write_text(json.dumps({"outputs": {n: o.to_json() for n, o in outs.items()}}, indent=2))
+        print(LUA)
+        sys.exit(0)
+    sys.exit(App().run(sys.argv[:1]))

@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# forge — manage this dotfiles repo: profiles, links, backups.
+#
+#   forge status                 show active profile and link health
+#   forge list                   list available profiles
+#   forge switch <profile>       activate a profile (symlinks ~/.config/<app>)
+#                                and restart the session daemons live
+#   forge link                   link tools (~/.local/bin), systemd units,
+#                                wallpapers and the shared configs (nvim, zsh, …)
+#   forge snapshot <name>        copy the *current* live configs into a new
+#                                profile (handy before experimenting)
+#   forge doctor                 check that dependencies are installed
+#
+# Anything that is a real directory/file (not one of our symlinks) is moved to
+# ~/.local/state/forge/backups/<timestamp>/ before being replaced — nothing is
+# ever deleted.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/forge"
+BACKUPS="$STATE/backups"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+
+# config dirs a profile may own
+PROFILE_APPS=(hypr waybar kitty rofi mako)
+# shared between profiles:  repo path -> target
+COMMON=(
+  "common/nvim:$CFG/nvim"
+  "common/btop:$CFG/btop"
+  "common/lazygit:$CFG/lazygit"
+  "common/mimeapps.list:$CFG/mimeapps.list"
+  "common/zshrc:$HOME/.zshrc"
+)
+# daemons restarted on switch (union of all profiles)
+DAEMONS=(waybar hyprpaper mako hypridle forge-desk)
+
+c_teal=$'\e[38;2;67;160;146m'; c_dim=$'\e[2m'; c_red=$'\e[38;2;191;97;106m'
+c_ox=$'\e[38;2;208;135;112m'; c_b=$'\e[1m'; c_0=$'\e[0m'
+say()  { printf '%s▌%s %s\n' "$c_teal" "$c_0" "$*"; }
+warn() { printf '%s▌%s %s\n' "$c_ox" "$c_0" "$*" >&2; }
+die()  { printf '%s▌ %s%s\n' "$c_red" "$*" "$c_0" >&2; exit 1; }
+
+is_ours() { [[ -L "$1" && "$(readlink -f "$1")" == "$REPO"/* ]]; }
+
+backup() { # path
+  local p="$1"
+  [[ -e "$p" || -L "$p" ]] || return 0
+  if is_ours "$p"; then rm "$p"; return 0; fi
+  local dest="$BACKUPS/$STAMP${p#"$HOME"}"
+  mkdir -p "$(dirname "$dest")"
+  mv "$p" "$dest"
+  warn "backed up ${p/#$HOME/\~} → ${dest/#$HOME/\~}"
+}
+
+link() { # src dst
+  local src="$1" dst="$2"
+  if is_ours "$dst" && [[ "$(readlink -f "$dst")" == "$(readlink -f "$src")" ]]; then return 0; fi
+  backup "$dst"
+  mkdir -p "$(dirname "$dst")"
+  ln -s "$src" "$dst"
+  printf '  %s%s%s → %s\n' "$c_dim" "${dst/#$HOME/\~}" "$c_0" "${src#"$REPO"/}"
+}
+
+active_profile() { cat "$STATE/profile" 2>/dev/null || echo "none"; }
+
+cmd_list() {
+  local cur; cur=$(active_profile)
+  for d in "$REPO"/profiles/*/; do
+    local n; n=$(basename "$d")
+    local desc=""; [[ -f "$d/PROFILE" ]] && desc=$(head -1 "$d/PROFILE")
+    if [[ "$n" == "$cur" ]]; then
+      printf '  %s● %-10s%s %s\n' "$c_teal" "$n" "$c_0" "$desc"
+    else
+      printf '  ○ %-10s %s%s%s\n' "$n" "$c_dim" "$desc" "$c_0"
+    fi
+  done
+}
+
+cmd_link() {
+  say "tools → ~/.local/bin"
+  mkdir -p "$HOME/.local/bin"
+  for f in "$REPO"/bin/*; do [[ -f "$f" && -x "$f" ]] && link "$f" "$HOME/.local/bin/$(basename "$f")"; done
+  link "$REPO/forge" "$HOME/.local/bin/forge"
+
+  say "systemd user units"
+  for f in "$REPO"/systemd/user/*; do link "$f" "$CFG/systemd/user/$(basename "$f")"; done
+  if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now forge-year.timer >/dev/null 2>&1 && say "forge-year.timer enabled"
+  fi
+
+  say "wallpapers"
+  link "$REPO/wallpapers" "$HOME/.local/share/forge/wallpapers"
+
+  say "shared configs"
+  for pair in "${COMMON[@]}"; do
+    local src="$REPO/${pair%%:*}" dst="${pair#*:}"
+    [[ -e "$src" ]] && link "$src" "$dst"
+  done
+}
+
+restart_daemons() {
+  local prof="$1" list=()
+  if [[ -f "$REPO/profiles/$prof/SESSION" ]]; then
+    mapfile -t list < <(grep -v '^\s*#' "$REPO/profiles/$prof/SESSION" | sed '/^\s*$/d')
+  fi
+  [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || { warn "not inside Hyprland: skipping live reload"; return; }
+  for d in "${DAEMONS[@]}"; do
+    case "$d" in
+      forge-desk) "$HOME/.local/bin/forge-desk" --quit >/dev/null 2>&1 || true; pkill -f 'forge-desk$' 2>/dev/null || true ;;
+      *) pkill -x "$d" 2>/dev/null || true ;;
+    esac
+  done
+  sleep 0.4
+  hyprctl reload >/dev/null 2>&1 || true
+  for cmd in "${list[@]}"; do
+    setsid -f sh -c "$cmd" >/dev/null 2>&1 </dev/null
+  done
+  # kitty re-reads its config on SIGUSR1
+  pkill -USR1 -x kitty 2>/dev/null || true
+  say "session reloaded (${list[*]})"
+}
+
+cmd_switch() {
+  local prof="${1:-}"
+  [[ -n "$prof" ]] || die "usage: forge switch <profile>   (see: forge list)"
+  [[ -d "$REPO/profiles/$prof" ]] || die "no such profile: $prof"
+  say "switching to ${c_b}$prof${c_0}"
+  for app in "${PROFILE_APPS[@]}"; do
+    local src="$REPO/profiles/$prof/$app" dst="$CFG/$app"
+    if [[ -e "$src" ]]; then
+      link "$src" "$dst"
+    elif is_ours "$dst"; then
+      rm "$dst"   # profile doesn't ship this app: drop our link, keep nothing
+      printf '  %s%s%s unlinked\n' "$c_dim" "${dst/#$HOME/\~}" "$c_0"
+    fi
+  done
+  mkdir -p "$STATE"
+  echo "$prof" >"$STATE/profile"
+  restart_daemons "$prof"
+}
+
+cmd_snapshot() {
+  local name="${1:-}"
+  [[ -n "$name" ]] || die "usage: forge snapshot <name>"
+  local dst="$REPO/profiles/$name"
+  [[ -e "$dst" ]] && die "profile $name already exists"
+  mkdir -p "$dst"
+  for app in "${PROFILE_APPS[@]}"; do
+    [[ -e "$CFG/$app" ]] && cp -aL "$CFG/$app" "$dst/$app"
+  done
+  printf 'Snapshot of live configs taken %s\n' "$(date '+%F %R')" >"$dst/PROFILE"
+  printf '# daemons started when switching to this profile\nwaybar\nhyprpaper\nhypridle\n' >"$dst/SESSION"
+  say "created profile $name"
+}
+
+cmd_status() {
+  printf '%s%sFORGE%s  repo %s\n' "$c_b" "$c_teal" "$c_0" "${REPO/#$HOME/\~}"
+  printf '  profile  %s\n' "$(active_profile)"
+  for app in "${PROFILE_APPS[@]}"; do
+    local dst="$CFG/$app" st
+    if is_ours "$dst"; then st="${c_teal}linked${c_0} → $(readlink "$dst" | sed "s|$REPO/||")"
+    elif [[ -e "$dst" ]]; then st="${c_ox}local (not managed)${c_0}"
+    else st="${c_dim}absent${c_0}"; fi
+    printf '  %-8s %s\n' "$app" "$st"
+  done
+  if command -v systemctl >/dev/null; then
+    printf "  timer    %s\n" "$(systemctl --user is-enabled forge-year.timer 2>/dev/null | head -1)"
+  fi
+  printf '  backups  %s\n' "$(ls "$BACKUPS" 2>/dev/null | wc -l) in ${BACKUPS/#$HOME/\~}"
+}
+
+cmd_doctor() {
+  local missing=0
+  check() { # cmd package
+    if command -v "$1" >/dev/null; then printf '  %s✓%s %s\n' "$c_teal" "$c_0" "$1"
+    else printf '  %s✗%s %-14s %s(pacman -S %s)%s\n' "$c_red" "$c_0" "$1" "$c_dim" "$2" "$c_0"; missing=1; fi
+  }
+  check Hyprland hyprland; check hyprpaper hyprpaper; check hypridle hypridle
+  check hyprlock hyprlock; check waybar waybar; check kitty kitty; check rofi rofi
+  check mako mako; check notify-send libnotify; check checkupdates pacman-contrib
+  check grim grim; check slurp slurp; check wl-copy wl-clipboard; check nmcli networkmanager
+  check brightnessctl brightnessctl; check playerctl playerctl; check script util-linux
+  check nvim neovim; check zsh zsh; check fzf fzf
+  command -v yay >/dev/null || command -v paru >/dev/null || { warn "no AUR helper (yay/paru)"; missing=1; }
+  python3 - <<'EOF' || missing=1
+import gi
+try:
+    gi.require_version("Gtk", "3.0"); gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import Gtk, GtkLayerShell
+    print("  \033[38;2;67;160;146m✓\033[0m python gtk3 + gtk-layer-shell")
+except Exception as e:
+    print("  \033[38;2;191;97;106m✗\033[0m python gtk3 / gtk-layer-shell:", e)
+    raise SystemExit(1)
+EOF
+  if fc-list | grep -qi "JetBrainsMono Nerd"; then printf '  %s✓%s JetBrainsMono Nerd Font\n' "$c_teal" "$c_0"
+  else printf '  %s!%s JetBrainsMono Nerd Font %s(pacman -S ttf-jetbrains-mono-nerd)%s\n' "$c_ox" "$c_0" "$c_dim" "$c_0"; fi
+  command -v speedtest-cli >/dev/null || printf '  %s·%s speedtest-cli %s(optional: speed test button)%s\n' "$c_dim" "$c_0" "$c_dim" "$c_0"
+  return $missing
+}
+
+case "${1:-status}" in
+  status)   cmd_status ;;
+  list|ls)  cmd_list ;;
+  switch|use) shift; cmd_switch "${1:-}" ;;
+  link)     cmd_link ;;
+  snapshot) shift; cmd_snapshot "${1:-}" ;;
+  doctor)   cmd_doctor ;;
+  -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command: $1 (see forge help)" ;;
+esac

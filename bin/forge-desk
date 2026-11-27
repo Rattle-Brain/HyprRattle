@@ -1,0 +1,1176 @@
+#!/usr/bin/env python3
+"""forge-desk — desktop telemetry for Hyprland (CONCRETE profile).
+
+A GTK3 layer-shell surface that sits on the wallpaper of the main monitor
+and shows CPU, memory, network (throughput, ping, connection), pending
+updates (with an upgrade button + live progress) and year progress.
+
+It hides itself whenever the active workspace on its monitor has windows,
+and comes back when the workspace is empty again.
+
+    forge-desk            start (single instance)
+    forge-desk --peek     toggle showing the desk above windows
+    forge-desk --quit     stop the running instance
+
+Config: ~/.config/forge/desk.json  (all keys optional)
+    {"monitor": "eDP-1", "anchor": "top-left", "margin": [40, 28],
+     "ping_host": "1.1.1.1", "update_interval_min": 120}
+"""
+import json
+import os
+import re
+import shutil
+import socket
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell  # noqa: E402
+
+HOME = Path.home()
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "forge"
+CONF_DIR = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "forge"
+CONF_FILE = CONF_DIR / "desk.json"
+BIN = Path(__file__).resolve().parent
+
+TEAL = (0x43 / 255, 0xA0 / 255, 0x92 / 255)
+CYAN = (0x72 / 255, 0xAE / 255, 0xBF / 255)
+OXIDE = (0xD0 / 255, 0x87 / 255, 0x70 / 255)
+RED = (0xBF / 255, 0x61 / 255, 0x6A / 255)
+YELLOW = (0xEB / 255, 0xCB / 255, 0x8B / 255)
+DIM = (0x3D / 255, 0x4C / 255, 0x53 / 255)
+
+CSS = b"""
+* { font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", "Symbols Nerd Font", monospace;
+    color: #d3e0e3; text-shadow: none; -gtk-icon-shadow: none; }
+window, .root { background-color: transparent; }
+
+.slab { background-color: rgba(17, 23, 26, 0.74);
+        border: 1px solid rgba(114, 174, 191, 0.13);
+        border-top: 2px solid rgba(114, 174, 191, 0.30);
+        padding: 14px 16px 16px 16px; }
+.slab.alert { border-top-color: #d08770; }
+
+.idx  { color: #43a092; font-size: 10px; font-weight: 800; margin-right: 10px; }
+.ttl  { color: #7d9096; font-size: 10px; font-weight: 700; letter-spacing: 3px; }
+.meta { color: #6b7d83; font-size: 10px; letter-spacing: 1px; }
+.k    { color: #6b7d83; font-size: 10px; letter-spacing: 2px; }
+.v    { color: #d3e0e3; font-size: 12px; }
+.big  { font-size: 34px; font-weight: 300; color: #e6eef0; }
+.unit { font-size: 13px; color: #7d9096; margin-left: 4px; }
+.mid  { font-size: 18px; font-weight: 400; }
+.teal { color: #43a092; } .cyan { color: #72aebf; }
+.oxide { color: #d08770; } .red { color: #bf616a; } .yellow { color: #ebcb8b; }
+
+.clock { font-size: 92px; font-weight: 200; color: #e6eef0; margin-bottom: -10px; }
+.clock-s { font-size: 30px; font-weight: 200; color: #43a092; margin-left: 6px; }
+.date  { font-size: 12px; font-weight: 700; letter-spacing: 5px; color: #9fb2b8; }
+.host  { font-size: 10px; letter-spacing: 2px; color: #56676d; }
+.header { padding: 0 2px 6px 2px; }
+
+.pill { font-size: 9px; font-weight: 800; letter-spacing: 2px; padding: 2px 8px;
+        border: 1px solid #3d4c53; color: #9fb2b8; }
+.pill.ok      { color: #43a092; border-color: #43a092; }
+.pill.run     { color: #141b1f; background-color: #72aebf; border-color: #72aebf; }
+.pill.warn    { color: #141b1f; background-color: #ebcb8b; border-color: #ebcb8b; }
+.pill.bad     { color: #141b1f; background-color: #bf616a; border-color: #bf616a; }
+
+button.btn { background-image: none; background-color: transparent; box-shadow: none;
+             border: 1px solid rgba(114, 174, 191, 0.35); border-radius: 0;
+             padding: 3px 12px; min-height: 0; min-width: 0; outline: none; }
+button.btn label { font-size: 10px; font-weight: 800; letter-spacing: 2px; color: #9fb2b8; }
+button.btn:hover { background-color: rgba(114, 174, 191, 0.15); }
+button.btn.primary { background-color: #43a092; border-color: #43a092; }
+button.btn.primary label { color: #0f1417; }
+button.btn.primary:hover { background-color: #58b8a9; }
+button.btn:disabled { opacity: 0.35; }
+
+.pkg      { font-size: 11px; color: #c3d0d4; }
+.pkg-ver  { font-size: 10px; color: #6b7d83; }
+.pkg-new  { font-size: 10px; color: #72aebf; }
+.tag      { font-size: 8px; font-weight: 800; letter-spacing: 1px; color: #141b1f;
+            background-color: #6b7d83; padding: 0 4px; }
+.tag.aur  { background-color: #d08770; }
+.tag.flatpak { background-color: #b48ead; }
+.pkgrow      { padding: 2px 0; border-bottom: 1px solid rgba(114, 174, 191, 0.06); }
+scrolledwindow, viewport { background-color: transparent; border: none; }
+scrollbar { background-color: transparent; border: none; }
+scrollbar slider { background-color: rgba(114, 174, 191, 0.25); border-radius: 0;
+                   min-width: 3px; border: none; }
+"""
+
+
+# ════════════════════════════════════════════════════════════ helpers ═══
+def load_conf():
+    conf = {"monitor": None, "anchor": "top-left", "margin": [40, 28],
+            "ping_host": "1.1.1.1", "update_interval_min": 120}
+    try:
+        conf.update(json.loads(CONF_FILE.read_text()))
+    except (OSError, ValueError):
+        pass
+    return conf
+
+
+def read(path, default=""):
+    try:
+        return Path(path).read_text()
+    except OSError:
+        return default
+
+
+def human_rate(bps):
+    for unit in ("B", "K", "M", "G"):
+        if bps < 1024 or unit == "G":
+            return (f"{bps:.0f}" if unit == "B" else f"{bps:.1f}"), unit + "/s"
+        bps /= 1024
+    return "0", "B/s"
+
+
+def ago(ts):
+    d = int(time.time() - ts)
+    if d < 60:
+        return "just now"
+    if d < 3600:
+        return f"{d // 60}m ago"
+    if d < 86400:
+        return f"{d // 3600}h ago"
+    return f"{d // 86400}d ago"
+
+
+def label(text="", *classes, xalign=0.0, ellipsize=False):
+    lb = Gtk.Label(label=text)
+    lb.set_xalign(xalign)
+    for c in classes:
+        lb.get_style_context().add_class(c)
+    if ellipsize:
+        from gi.repository import Pango
+        lb.set_ellipsize(Pango.EllipsizeMode.END)
+    return lb
+
+
+def set_classes(widget, base, extra):
+    ctx = widget.get_style_context()
+    for c in list(ctx.list_classes()):
+        if c not in base:
+            ctx.remove_class(c)
+    for c in extra:
+        ctx.add_class(c)
+
+
+def run_async(argv, callback=None):
+    """Run argv without blocking the UI; callback(ok, stdout)."""
+    try:
+        proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE |
+                                  Gio.SubprocessFlags.STDERR_SILENCE)
+    except GLib.Error:
+        if callback:
+            callback(False, "")
+        return
+
+    def done(p, res):
+        try:
+            _, out, _ = p.communicate_utf8_finish(res)
+            ok = p.get_successful()
+        except GLib.Error:
+            ok, out = False, ""
+        if callback:
+            callback(ok, out or "")
+    proc.communicate_utf8_async(None, None, done)
+
+
+# ═════════════════════════════════════════════════════════ hyprland ═══
+class Hypr:
+    def __init__(self):
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+        self.dir = f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/hypr/{sig}"
+
+    def query(self, cmd):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(1.0)
+                s.connect(f"{self.dir}/.socket.sock")
+                s.sendall(f"j/{cmd}".encode())
+                buf = b""
+                while chunk := s.recv(65536):
+                    buf += chunk
+            return json.loads(buf or b"null")
+        except (OSError, ValueError):
+            return None
+
+    def listen(self, on_event):
+        def loop():
+            while True:
+                try:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.connect(f"{self.dir}/.socket2.sock")
+                        f = s.makefile("r", encoding="utf-8", errors="replace")
+                        for line in f:
+                            name = line.split(">>", 1)[0]
+                            GLib.idle_add(on_event, name)
+                except OSError:
+                    pass
+                time.sleep(2)
+        threading.Thread(target=loop, daemon=True).start()
+
+
+# ══════════════════════════════════════════════════════════ samplers ═══
+class Cpu:
+    def __init__(self):
+        self.prev = None
+        self.hist = deque([0.0] * 90, maxlen=90)
+        self.cores = []
+        self.usage = 0.0
+        self.temp_path = self._find_temp()
+
+    @staticmethod
+    def _find_temp():
+        prefer = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "acpitz")
+        found = {}
+        for hw in Path("/sys/class/hwmon").glob("hwmon*"):
+            name = read(hw / "name").strip()
+            if name in prefer and (hw / "temp1_input").exists():
+                found[name] = hw / "temp1_input"
+        for p in prefer:
+            if p in found:
+                return found[p]
+        z = Path("/sys/class/thermal/thermal_zone0/temp")
+        return z if z.exists() else None
+
+    def temp(self):
+        if not self.temp_path:
+            return None
+        try:
+            return int(read(self.temp_path, "0")) / 1000
+        except ValueError:
+            return None
+
+    def sample(self):
+        rows = [ln.split() for ln in read("/proc/stat").splitlines() if ln.startswith("cpu")]
+        cur = [(sum(map(int, r[1:])), int(r[4]) + int(r[5])) for r in rows]
+        if self.prev and len(self.prev) == len(cur):
+            res = []
+            for (t1, i1), (t0, i0) in zip(cur, self.prev):
+                dt = t1 - t0
+                res.append(0.0 if dt <= 0 else 100.0 * (1 - (i1 - i0) / dt))
+            self.usage = res[0]
+            self.cores = res[1:]
+            self.hist.append(self.usage)
+        self.prev = cur
+
+
+class Mem:
+    def __init__(self):
+        self.hist = deque([0.0] * 90, maxlen=90)
+        self.info = {}
+
+    def sample(self):
+        info = {}
+        for ln in read("/proc/meminfo").splitlines():
+            k, _, v = ln.partition(":")
+            info[k] = int(v.split()[0]) * 1024 if v.split() else 0
+        self.info = info
+        total = info.get("MemTotal", 1)
+        self.used = total - info.get("MemAvailable", 0)
+        self.total = total
+        self.pct = 100.0 * self.used / total
+        self.swap_total = info.get("SwapTotal", 0)
+        self.swap_used = self.swap_total - info.get("SwapFree", 0)
+        self.cache = info.get("Cached", 0) + info.get("Buffers", 0)
+        self.hist.append(self.pct)
+
+
+class Net:
+    def __init__(self, host):
+        self.host = host
+        self.iface = None
+        self.prev = None
+        self.rx = self.tx = 0.0
+        self.rx_hist = deque([0.0] * 90, maxlen=90)
+        self.tx_hist = deque([0.0] * 90, maxlen=90)
+        self.ping = None
+        self.ping_hist = deque([None] * 60, maxlen=60)
+        self.ping_ok = None
+        self.conn = "—"
+        self.kind = ""
+        self.ip = "—"
+        self.signal = None
+        self.speedtest = None
+        self.speedtest_running = False
+
+    @staticmethod
+    def default_iface():
+        best = None
+        for ln in read("/proc/net/route").splitlines()[1:]:
+            f = ln.split()
+            if len(f) > 6 and f[1] == "00000000" and int(f[3], 16) & 1:
+                metric = int(f[6])
+                if best is None or metric < best[1]:
+                    best = (f[0], metric)
+        return best[0] if best else None
+
+    def sample(self):
+        iface = self.default_iface()
+        if iface != self.iface:
+            self.iface, self.prev = iface, None
+            self.refresh_meta()
+        if not iface:
+            self.rx = self.tx = 0.0
+        else:
+            base = Path("/sys/class/net") / iface / "statistics"
+            try:
+                cur = (int(read(base / "rx_bytes", "0")), int(read(base / "tx_bytes", "0")),
+                       time.monotonic())
+            except ValueError:
+                cur = None
+            if cur and self.prev:
+                dt = cur[2] - self.prev[2] or 1
+                self.rx = max(0.0, (cur[0] - self.prev[0]) / dt)
+                self.tx = max(0.0, (cur[1] - self.prev[1]) / dt)
+            self.prev = cur
+            self.signal = None
+            for ln in read("/proc/net/wireless").splitlines()[2:]:
+                f = ln.split()
+                if f and f[0].rstrip(":") == iface:
+                    try:
+                        q = float(f[2].rstrip("."))
+                        self.signal = max(0, min(100, int(q * 100 / 70)))
+                    except (ValueError, IndexError):
+                        pass
+        self.rx_hist.append(self.rx)
+        self.tx_hist.append(self.tx)
+
+    def refresh_meta(self):
+        if not self.iface:
+            self.conn, self.kind, self.ip = "no route", "", "—"
+            return
+        iface = self.iface
+
+        def got_ip(ok, out):
+            m = re.search(r"inet (\d+\.\d+\.\d+\.\d+/\d+)", out)
+            self.ip = m.group(1) if m else "—"
+        run_async(["ip", "-4", "-o", "addr", "show", "dev", iface], got_ip)
+
+        if shutil.which("nmcli"):
+            def got_nm(ok, out):
+                d = dict(ln.split(":", 1) for ln in out.splitlines() if ":" in ln)
+                self.conn = d.get("GENERAL.CONNECTION", iface) or iface
+                self.kind = d.get("GENERAL.TYPE", "")
+            run_async(["nmcli", "-t", "-f", "GENERAL.CONNECTION,GENERAL.TYPE",
+                       "device", "show", iface], got_nm)
+        else:
+            self.conn, self.kind = iface, ""
+
+    def do_ping(self):
+        if not self.iface:
+            self.ping, self.ping_ok = None, False
+            self.ping_hist.append(False)
+            return
+
+        def got(ok, out):
+            m = re.search(r"time=([\d.]+)", out)
+            if ok and m:
+                self.ping, self.ping_ok = float(m.group(1)), True
+            else:
+                self.ping, self.ping_ok = None, False
+            self.ping_hist.append(self.ping if self.ping_ok else False)
+        run_async(["ping", "-n", "-c", "1", "-W", "2", self.host], got)
+
+    def run_speedtest(self, done):
+        tool = shutil.which("speedtest-cli")
+        if not tool or self.speedtest_running:
+            return
+        self.speedtest_running = True
+
+        def got(ok, out):
+            self.speedtest_running = False
+            vals = dict(re.findall(r"(\w+):\s*([\d.]+)", out))
+            if ok and vals:
+                self.speedtest = {"down": float(vals.get("Download", 0)),
+                                  "up": float(vals.get("Upload", 0)),
+                                  "ping": float(vals.get("Ping", 0)),
+                                  "at": time.time()}
+            done()
+        run_async([tool, "--simple", "--secure"], got)
+
+
+# ══════════════════════════════════════════════════════════ drawing ═══
+class Spark(Gtk.DrawingArea):
+    """Line + area chart over a deque. Optional second series (dashed)."""
+
+    def __init__(self, series, color, height=54, maxv=None, second=None,
+                 color2=None, gaps=False):
+        super().__init__()
+        self.series, self.second = series, second
+        self.color, self.color2 = color, color2 or CYAN
+        self.maxv, self.gaps = maxv, gaps
+        self.set_size_request(-1, height)
+        self.connect("draw", self.on_draw)
+
+    def on_draw(self, _w, cr):
+        w = self.get_allocated_width()
+        h = self.get_allocated_height()
+        vals = list(self.series)
+        vals2 = list(self.second) if self.second is not None else []
+        nums = [v for v in vals + vals2 if v is not None and v is not False]
+        top = self.maxv or max(max(nums, default=1) * 1.2, 1e-6)
+        # grid
+        cr.set_line_width(1)
+        cr.set_source_rgba(*DIM, 0.45)
+        for frac in (0.25, 0.5, 0.75):
+            y = int(h * frac) + 0.5
+            cr.set_dash([2, 4])
+            cr.move_to(0, y)
+            cr.line_to(w, y)
+            cr.stroke()
+        cr.set_dash([])
+        cr.set_source_rgba(*DIM, 0.8)
+        cr.move_to(0, h - 0.5)
+        cr.line_to(w, h - 0.5)
+        cr.stroke()
+
+        def path(data, color, fill=True, dashed=False):
+            n = len(data)
+            if n < 2:
+                return
+            step = w / (n - 1)
+            segments, seg = [], []
+            for i, v in enumerate(data):
+                if v is None or v is False:
+                    if seg:
+                        segments.append(seg)
+                    seg = []
+                    if v is False and self.gaps:  # failure tick
+                        cr.set_source_rgba(*RED, 0.9)
+                        cr.rectangle(i * step - 1, h - 6, 2, 6)
+                        cr.fill()
+                    continue
+                y = h - 2 - (min(v, top) / top) * (h - 4)
+                seg.append((i * step, y))
+            if seg:
+                segments.append(seg)
+            for s in segments:
+                if fill and len(s) > 1:
+                    cr.move_to(s[0][0], h)
+                    for x, y in s:
+                        cr.line_to(x, y)
+                    cr.line_to(s[-1][0], h)
+                    cr.close_path()
+                    cr.set_source_rgba(*color, 0.13)
+                    cr.fill()
+                cr.set_dash([3, 3] if dashed else [])
+                cr.set_line_width(1.5)
+                cr.move_to(*s[0])
+                for x, y in s[1:]:
+                    cr.line_to(x, y)
+                cr.set_source_rgba(*color, 0.95)
+                cr.stroke()
+                cr.set_dash([])
+        if vals2:
+            path(vals2, self.color2, fill=False, dashed=True)
+        path(vals, self.color)
+        # head marker
+        if vals and vals[-1] is not None and vals[-1] is not False:
+            y = h - 2 - (min(vals[-1], top) / top) * (h - 4)
+            cr.set_source_rgba(*self.color, 1)
+            cr.rectangle(w - 4, y - 2, 4, 4)
+            cr.fill()
+        return False
+
+
+class SegBar(Gtk.DrawingArea):
+    """Segmented brutalist progress bar."""
+
+    def __init__(self, segments=40, height=12, color=TEAL, gap=2):
+        super().__init__()
+        self.segments, self.color, self.gap = segments, color, gap
+        self.value = 0.0
+        self.set_size_request(-1, height)
+        self.connect("draw", self.on_draw)
+
+    def set(self, value, color=None):
+        self.value = max(0.0, min(1.0, value))
+        if color:
+            self.color = color
+        self.queue_draw()
+
+    def on_draw(self, _w, cr):
+        w = self.get_allocated_width()
+        h = self.get_allocated_height()
+        n, g = self.segments, self.gap
+        sw = (w - g * (n - 1)) / n
+        filled = self.value * n
+        for i in range(n):
+            x = i * (sw + g)
+            cr.set_source_rgba(*DIM, 0.35)
+            cr.rectangle(x, 0, sw, h)
+            cr.fill()
+            part = max(0.0, min(1.0, filled - i))
+            if part > 0:
+                cr.set_source_rgba(*self.color, 1.0 if part >= 1 else 0.95)
+                cr.rectangle(x, 0, sw * part, h)
+                cr.fill()
+        return False
+
+
+class CoreBars(Gtk.DrawingArea):
+    def __init__(self, cpu):
+        super().__init__()
+        self.cpu = cpu
+        self.set_size_request(-1, 22)
+        self.connect("draw", self.on_draw)
+
+    def on_draw(self, _w, cr):
+        cores = self.cpu.cores
+        if not cores:
+            return False
+        w = self.get_allocated_width()
+        h = self.get_allocated_height()
+        n = len(cores)
+        g = 2
+        bw = (w - g * (n - 1)) / n
+        for i, u in enumerate(cores):
+            x = i * (bw + g)
+            cr.set_source_rgba(*DIM, 0.35)
+            cr.rectangle(x, 0, bw, h)
+            cr.fill()
+            bh = h * min(u, 100) / 100
+            col = OXIDE if u > 85 else TEAL
+            cr.set_source_rgba(*col, 0.95)
+            cr.rectangle(x, h - bh, bw, bh)
+            cr.fill()
+        return False
+
+
+# ═══════════════════════════════════════════════════════════════ ui ═══
+def card(index, title):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    box.get_style_context().add_class("slab")
+    head = Gtk.Box(spacing=0)
+    head.pack_start(label(f"{index:02d}", "idx"), False, False, 0)
+    head.pack_start(label(title.upper(), "ttl"), False, False, 0)
+    box.pack_start(head, False, False, 0)
+    return box, head
+
+
+def kv(key, value_lbl):
+    row = Gtk.Box(spacing=8)
+    row.pack_start(label(key, "k"), False, False, 0)
+    value_lbl.set_xalign(1.0)
+    row.pack_end(value_lbl, False, False, 0)
+    return row
+
+
+def button(text, cb, primary=False):
+    b = Gtk.Button(label=text)
+    b.get_style_context().add_class("btn")
+    if primary:
+        b.get_style_context().add_class("primary")
+    b.set_relief(Gtk.ReliefStyle.NONE)
+    b.set_can_focus(False)
+    b.connect("clicked", lambda *_: cb())
+    return b
+
+
+class Desk(Gtk.Window):
+    COL_W = 430
+
+    def __init__(self, app, conf):
+        super().__init__(application=app)
+        self.conf = conf
+        self.hypr = Hypr()
+        self.cpu, self.mem = Cpu(), Mem()
+        self.net = Net(conf["ping_host"])
+        self.peek = False
+        self.visible_state = None
+        self.updates = {}
+        self.ustate = {}
+        self._last_log_size = -1
+
+        GtkLayerShell.init_for_window(self)
+        GtkLayerShell.set_namespace(self, "forge-desk")
+        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.BOTTOM)
+        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
+        anchor = conf.get("anchor", "top-left")
+        mx, my = conf.get("margin", [40, 28])
+        for edge, on in (("top", "top" in anchor), ("bottom", "bottom" in anchor),
+                         ("left", "left" in anchor), ("right", "right" in anchor)):
+            e = getattr(GtkLayerShell.Edge, edge.upper())
+            GtkLayerShell.set_anchor(self, e, on)
+            GtkLayerShell.set_margin(self, e, my if edge in ("top", "bottom") else mx)
+
+        screen = Gdk.Screen.get_default()
+        visual = screen.get_rgba_visual()
+        if visual:
+            self.set_visual(visual)
+        self.set_app_paintable(True)
+
+        self.build()
+        self.pick_monitor()
+
+        self.cpu.sample()
+        self.mem.sample()
+        self.net.sample()
+        GLib.timeout_add(1000, self.tick)
+        GLib.timeout_add_seconds(3, self.tick_ping)
+        GLib.timeout_add_seconds(20, self.tick_meta)
+        GLib.timeout_add(1000, self.tick_update_state)
+        self.tick_ping()
+        self.load_year()
+        self.load_updates()
+        self.watch(CACHE / "year.json", self.load_year)
+        self.watch(CACHE / "updates.json", self.load_updates)
+        self.watch(CACHE / "update-state.json", self.load_updates)
+        self.maybe_check_updates(startup=True)
+        GLib.timeout_add_seconds(600, self.maybe_check_updates)
+        GLib.timeout_add_seconds(300, self.refresh_year)
+
+        self.hypr.listen(self.on_hypr_event)
+        self._pending_vis = False
+        self.update_visibility()
+
+    # ── layout ────────────────────────────────────────────────────────
+    def build(self):
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        root.get_style_context().add_class("root")
+        self.add(root)
+
+        # header
+        hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        hdr.get_style_context().add_class("header")
+        clk = Gtk.Box(spacing=0)
+        self.clock = label("00:00", "clock")
+        self.clock_s = label("00", "clock-s")
+        self.clock_s.set_valign(Gtk.Align.END)
+        self.clock_s.set_margin_bottom(18)
+        clk.pack_start(self.clock, False, False, 0)
+        clk.pack_start(self.clock_s, False, False, 0)
+        hdr.pack_start(clk, False, False, 0)
+        self.date = label("", "date")
+        self.host = label("", "host")
+        hdr.pack_start(self.date, False, False, 0)
+        hdr.pack_start(self.host, False, False, 0)
+        root.pack_start(hdr, False, False, 0)
+
+        cols = Gtk.Box(spacing=14)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        left.set_size_request(self.COL_W, -1)
+        right.set_size_request(self.COL_W, -1)
+        cols.pack_start(left, False, False, 0)
+        cols.pack_start(right, False, False, 0)
+        root.pack_start(cols, False, False, 0)
+
+        left.pack_start(self.build_year(), False, False, 0)
+        left.pack_start(self.build_cpu(), False, False, 0)
+        left.pack_start(self.build_mem(), False, False, 0)
+        right.pack_start(self.build_net(), False, False, 0)
+        right.pack_start(self.build_updates(), False, False, 0)
+        root.show_all()
+
+    def big_value(self):
+        row = Gtk.Box(spacing=0)
+        v = label("—", "big")
+        u = label("", "unit")
+        u.set_valign(Gtk.Align.END)
+        u.set_margin_bottom(7)
+        row.pack_start(v, False, False, 0)
+        row.pack_start(u, False, False, 0)
+        return row, v, u
+
+    def build_year(self):
+        box, head = card(1, "Year")
+        self.year_meta = label("", "meta")
+        head.pack_end(self.year_meta, False, False, 0)
+        row, self.year_v, u = self.big_value()
+        u.set_text("%")
+        self.year_left = label("", "meta", xalign=1.0)
+        self.year_left.set_valign(Gtk.Align.END)
+        self.year_left.set_margin_bottom(9)
+        row.pack_end(self.year_left, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        self.year_bar = SegBar(segments=52, height=14)
+        box.pack_start(self.year_bar, False, False, 0)
+        return box
+
+    def build_cpu(self):
+        box, head = card(2, "Processor")
+        self.cpu_meta = label("", "meta")
+        head.pack_end(self.cpu_meta, False, False, 0)
+        row, self.cpu_v, u = self.big_value()
+        u.set_text("%")
+        self.cpu_temp = label("", "mid", xalign=1.0)
+        self.cpu_temp.set_valign(Gtk.Align.END)
+        self.cpu_temp.set_margin_bottom(5)
+        row.pack_end(self.cpu_temp, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        self.cpu_spark = Spark(self.cpu.hist, TEAL, height=50, maxv=100)
+        box.pack_start(self.cpu_spark, False, False, 0)
+        self.core_bars = CoreBars(self.cpu)
+        box.pack_start(self.core_bars, False, False, 0)
+        return box
+
+    def build_mem(self):
+        box, head = card(3, "Memory")
+        self.mem_meta = label("", "meta")
+        head.pack_end(self.mem_meta, False, False, 0)
+        row, self.mem_v, self.mem_u = self.big_value()
+        self.mem_pct = label("", "mid", xalign=1.0)
+        self.mem_pct.set_valign(Gtk.Align.END)
+        self.mem_pct.set_margin_bottom(5)
+        row.pack_end(self.mem_pct, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        self.mem_bar = SegBar(segments=40, height=12)
+        box.pack_start(self.mem_bar, False, False, 0)
+        self.mem_swap = label("", "v")
+        self.mem_cache = label("", "v")
+        box.pack_start(kv("CACHE", self.mem_cache), False, False, 0)
+        box.pack_start(kv("SWAP", self.mem_swap), False, False, 0)
+        return box
+
+    def build_net(self):
+        box, head = card(4, "Network")
+        self.net_pill = label("—", "pill")
+        head.pack_end(self.net_pill, False, False, 0)
+
+        grid = Gtk.Box(spacing=0, homogeneous=True)
+        self.net_down, self.net_down_u = label("0", "big"), label("", "unit")
+        self.net_up, self.net_up_u = label("0", "big"), label("", "unit")
+        self.net_ping, self.net_ping_u = label("—", "big"), label("ms", "unit")
+        for key, v, u, cls in (("DOWN", self.net_down, self.net_down_u, "teal"),
+                               ("UP", self.net_up, self.net_up_u, "cyan"),
+                               ("PING", self.net_ping, self.net_ping_u, None)):
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            col.pack_start(label(key, "k"), False, False, 0)
+            r = Gtk.Box()
+            if cls:
+                v.get_style_context().add_class(cls)
+            u.set_valign(Gtk.Align.END)
+            u.set_margin_bottom(7)
+            r.pack_start(v, False, False, 0)
+            r.pack_start(u, False, False, 0)
+            col.pack_start(r, False, False, 0)
+            grid.pack_start(col, True, True, 0)
+        box.pack_start(grid, False, False, 0)
+
+        self.net_spark = Spark(self.net.rx_hist, TEAL, height=46,
+                               second=self.net.tx_hist, color2=CYAN)
+        box.pack_start(self.net_spark, False, False, 0)
+        self.ping_spark = Spark(self.net.ping_hist, YELLOW, height=26, gaps=True)
+        box.pack_start(self.ping_spark, False, False, 0)
+
+        self.net_conn = label("", "v")
+        self.net_ip = label("", "v")
+        self.net_sig = label("", "v")
+        box.pack_start(kv("LINK", self.net_conn), False, False, 0)
+        box.pack_start(kv("ADDRESS", self.net_ip), False, False, 0)
+        box.pack_start(kv("SIGNAL", self.net_sig), False, False, 0)
+
+        if shutil.which("speedtest-cli"):
+            st = Gtk.Box(spacing=8)
+            self.speed_lbl = label("no speed test yet", "meta", ellipsize=True)
+            self.speed_btn = button("SPEED TEST", self.on_speedtest)
+            st.pack_start(self.speed_lbl, True, True, 0)
+            st.pack_end(self.speed_btn, False, False, 0)
+            box.pack_start(st, False, False, 0)
+        else:
+            self.speed_btn = None
+        return box
+
+    def build_updates(self):
+        box, head = card(5, "Updates")
+        self.upd_card = box
+        self.upd_pill = label("—", "pill")
+        head.pack_end(self.upd_pill, False, False, 0)
+
+        row, self.upd_v, u = self.big_value()
+        u.set_text("pending")
+        self.upd_split = label("", "meta", xalign=1.0)
+        self.upd_split.set_valign(Gtk.Align.END)
+        self.upd_split.set_margin_bottom(9)
+        row.pack_end(self.upd_split, False, False, 0)
+        box.pack_start(row, False, False, 0)
+
+        self.upd_status = label("", "meta", ellipsize=True)
+        box.pack_start(self.upd_status, False, False, 0)
+        self.upd_bar = SegBar(segments=40, height=6, color=CYAN)
+        self.upd_bar.set_no_show_all(True)
+        box.pack_start(self.upd_bar, False, False, 0)
+
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_size_request(-1, 236)
+        self.upd_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        sw.add(self.upd_list)
+        box.pack_start(sw, False, False, 0)
+
+        btns = Gtk.Box(spacing=8)
+        self.upd_checked = label("", "meta")
+        btns.pack_start(self.upd_checked, True, True, 0)
+        self.btn_check = button("CHECK", self.on_check)
+        self.btn_upgrade = button("UPGRADE", self.on_upgrade, primary=True)
+        btns.pack_end(self.btn_upgrade, False, False, 0)
+        btns.pack_end(self.btn_check, False, False, 0)
+        box.pack_start(btns, False, False, 0)
+        return box
+
+    # ── periodic updates ─────────────────────────────────────────────
+    def tick(self):
+        self.cpu.sample()
+        self.mem.sample()
+        self.net.sample()
+        if self.get_visible():
+            self.render()
+        return True
+
+    def tick_ping(self):
+        self.net.do_ping()
+        return True
+
+    def tick_meta(self):
+        self.net.refresh_meta()
+        return True
+
+    def render(self):
+        now = time.localtime()
+        self.clock.set_text(time.strftime("%H:%M", now))
+        self.clock_s.set_text(time.strftime("%S", now))
+        self.date.set_text(time.strftime("%A %d %B %Y", now).upper()
+                           + f"  ·  WK {time.strftime('%V', now)}")
+        try:
+            up = float(read("/proc/uptime", "0").split()[0])
+        except (ValueError, IndexError):
+            up = 0
+        d, rem = divmod(int(up), 86400)
+        h, m = divmod(rem // 60, 60)
+        uptime = (f"{d}D " if d else "") + f"{h}H {m:02d}M"
+        self.host.set_text(f"{socket.gethostname().upper()}  ·  "
+                           f"LINUX {os.uname().release}  ·  UP {uptime}")
+
+        # cpu
+        c = self.cpu
+        self.cpu_v.set_text(f"{c.usage:.0f}")
+        t = c.temp()
+        self.cpu_temp.set_text(f"{t:.0f}°C" if t is not None else "")
+        set_classes(self.cpu_temp, ("mid",), ["oxide"] if t and t > 80 else [])
+        la = read("/proc/loadavg", "0 0 0").split()[:3]
+        self.cpu_meta.set_text(f"{len(c.cores)} THREADS · LOAD {' '.join(la)}")
+        self.cpu_spark.queue_draw()
+        self.core_bars.queue_draw()
+
+        # mem
+        m = self.mem
+        gib = 1024 ** 3
+        self.mem_v.set_text(f"{m.used / gib:.1f}")
+        self.mem_u.set_text(f"/ {m.total / gib:.1f} GiB")
+        self.mem_pct.set_text(f"{m.pct:.0f}%")
+        self.mem_bar.set(m.pct / 100, OXIDE if m.pct > 85 else TEAL)
+        self.mem_cache.set_text(f"{m.cache / gib:.1f} GiB")
+        self.mem_swap.set_text(f"{m.swap_used / gib:.1f} / {m.swap_total / gib:.1f} GiB"
+                               if m.swap_total else "none")
+        self.mem_meta.set_text(f"{self.proc_count()} PROCS")
+
+        # net
+        n = self.net
+        dv, du = human_rate(n.rx)
+        uv, uu = human_rate(n.tx)
+        self.net_down.set_text(dv)
+        self.net_down_u.set_text(du)
+        self.net_up.set_text(uv)
+        self.net_up_u.set_text(uu)
+        self.net_ping.set_text(f"{n.ping:.0f}" if n.ping is not None else "—")
+        if not n.iface:
+            pill, cls = "OFFLINE", ["bad"]
+        elif n.ping_ok is False:
+            pill, cls = "NO INTERNET", ["warn"]
+        elif n.ping_ok:
+            pill, cls = "ONLINE", ["ok"]
+        else:
+            pill, cls = "…", []
+        self.net_pill.set_text(pill)
+        set_classes(self.net_pill, ("pill",), cls)
+        kind = {"802-11-wireless": "WIFI", "802-3-ethernet": "ETH", "wifi": "WIFI",
+                "ethernet": "ETH"}.get(n.kind, n.kind.upper())
+        self.net_conn.set_text(f"{n.conn}  [{kind}·{n.iface}]" if n.iface else "—")
+        self.net_ip.set_text(n.ip)
+        self.net_sig.set_text(f"{n.signal}%" if n.signal is not None else "wired" if n.iface else "—")
+        self.net_spark.queue_draw()
+        self.ping_spark.queue_draw()
+        if self.speed_btn is not None:
+            self.speed_btn.set_sensitive(not n.speedtest_running)
+            if n.speedtest_running:
+                self.speed_lbl.set_text("running speed test…")
+            elif n.speedtest:
+                s = n.speedtest
+                self.speed_lbl.set_text(f"↓ {s['down']:.1f}  ↑ {s['up']:.1f} Mbit/s  "
+                                        f"· {s['ping']:.0f} ms · {ago(s['at'])}")
+
+    @staticmethod
+    def proc_count():
+        return sum(1 for p in os.listdir("/proc") if p.isdigit())
+
+    # ── year ──────────────────────────────────────────────────────────
+    def refresh_year(self):
+        data = self._year_data()
+        if not data or data.get("day") != time.localtime().tm_yday \
+                or data.get("year") != time.localtime().tm_year:
+            run_async([str(BIN / "forge-year"), "--quiet"], lambda *_: self.load_year())
+        return True
+
+    @staticmethod
+    def _year_data():
+        try:
+            return json.loads(read(CACHE / "year.json"))
+        except ValueError:
+            return None
+
+    def load_year(self):
+        data = self._year_data()
+        if not data:
+            self.refresh_year()
+            return
+        pct = data["percent"]
+        self.year_v.set_text(f"{pct:.2f}")
+        left = data["days"] - data["day"]
+        self.year_left.set_text(f"{left} DAYS LEFT")
+        self.year_meta.set_text(f"{data['year']} · DAY {data['day']}/{data['days']}")
+        self.year_bar.set(pct / 100)
+
+    # ── updates ───────────────────────────────────────────────────────
+    def maybe_check_updates(self, startup=False):
+        try:
+            checked = json.loads(read(CACHE / "updates.json")).get("checked", 0)
+        except ValueError:
+            checked = 0
+        interval = self.conf.get("update_interval_min", 120) * 60
+        if startup or time.time() - checked > interval:
+            if self.ustate.get("state") not in ("running", "checking"):
+                run_async([str(BIN / "forge-update"), "check"])
+        return True
+
+    def on_check(self):
+        run_async([str(BIN / "forge-update"), "check"])
+        self.ustate = {"state": "checking", "message": "Querying repositories"}
+        self.render_updates()
+
+    def on_upgrade(self):
+        run_async([str(BIN / "forge-update"), "run"])
+
+    def on_speedtest(self):
+        self.net.run_speedtest(lambda: self.render())
+        self.render()
+
+    def load_updates(self):
+        try:
+            self.updates = json.loads(read(CACHE / "updates.json"))
+        except ValueError:
+            self.updates = {}
+        try:
+            self.ustate = json.loads(read(CACHE / "update-state.json"))
+        except ValueError:
+            self.ustate = {}
+        self.render_updates(rebuild=True)
+
+    def tick_update_state(self):
+        if self.ustate.get("state") in ("running", "checking"):
+            try:
+                st = json.loads(read(CACHE / "update-state.json"))
+            except ValueError:
+                st = self.ustate
+            if st != self.ustate:
+                self.ustate = st
+            self.render_updates()
+        return True
+
+    def log_progress(self):
+        """Last meaningful line of the upgrade log + (i/n) progress."""
+        raw = read(CACHE / "update.log")[-6000:]
+        raw = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07", "", raw)
+        lines = [ln.strip() for ln in re.split(r"[\r\n]+", raw) if ln.strip()]
+        last = lines[-1] if lines else ""
+        frac = None
+        for ln in reversed(lines):
+            m = re.search(r"\(\s*(\d+)/(\d+)\)", ln)
+            if m and int(m.group(2)):
+                frac = int(m.group(1)) / int(m.group(2))
+                break
+        if re.search(r"\[[Yy]/[Nn]\]|password|\[sudo\]|==>", last):
+            last = "waiting for input in the update terminal  ·  " + last
+        return last[:160], frac
+
+    def render_updates(self, rebuild=False):
+        u = self.updates or {}
+        repo, aur, flat = u.get("repo", []), u.get("aur", []), u.get("flatpak", [])
+        total = len(repo) + len(aur) + len(flat)
+        state = self.ustate.get("state", "idle")
+        self.upd_v.set_text(str(total) if u else "—")
+        parts = [f"{len(repo)} REPO", f"{len(aur)} AUR"] + ([f"{len(flat)} FLATPAK"] if flat else [])
+        self.upd_split.set_text(" · ".join(parts))
+        if u.get("checked"):
+            self.upd_checked.set_text(f"checked {ago(u['checked'])}")
+
+        pill = {"running": ("UPGRADING", ["run"]), "checking": ("CHECKING", ["run"]),
+                "done": ("DONE", ["ok"]), "failed": ("FAILED", ["bad"])}.get(state)
+        if not pill:
+            pill = ("UP TO DATE", ["ok"]) if total == 0 and u else \
+                   (("PENDING", ["warn"]) if total else ("IDLE", []))
+        self.upd_pill.set_text(pill[0])
+        set_classes(self.upd_pill, ("pill",), pill[1])
+        set_classes(self.upd_card, ("slab",), ["alert"] if total > 0 or state == "failed" else [])
+
+        busy = state in ("running", "checking")
+        self.btn_upgrade.set_sensitive(state != "checking" and (total > 0 or state == "running"))
+        self.btn_upgrade.set_label("OPEN" if state == "running" else "UPGRADE")
+        self.btn_check.set_sensitive(not busy)
+
+        if state == "running":
+            line, frac = self.log_progress()
+            self.upd_status.set_text(line or self.ustate.get("message", ""))
+            self.upd_bar.show()
+            self.upd_bar.set(frac or 0.0)
+        else:
+            self.upd_bar.hide()
+            msg = self.ustate.get("message", "")
+            if u.get("error"):
+                msg = u["error"]
+            self.upd_status.set_text(msg)
+
+        if rebuild:
+            for ch in self.upd_list.get_children():
+                ch.destroy()
+            rows = [(p, "aur") for p in aur] + [(p, "flatpak") for p in flat] + [(p, "repo") for p in repo]
+            for p, src in rows[:250]:
+                r = Gtk.Box(spacing=8)
+                r.get_style_context().add_class("pkgrow")
+                tag = label(src.upper(), "tag")
+                if src != "repo":
+                    tag.get_style_context().add_class(src)
+                tag.set_valign(Gtk.Align.CENTER)
+                r.pack_start(tag, False, False, 0)
+                r.pack_start(label(p["name"], "pkg", ellipsize=True), True, True, 0)
+                r.pack_end(label(p["new"], "pkg-new", xalign=1.0), False, False, 0)
+                r.pack_end(label(f"{p['old']} →", "pkg-ver", xalign=1.0), False, False, 0)
+                self.upd_list.pack_start(r, False, False, 0)
+            if not rows:
+                self.upd_list.pack_start(label("nothing to upgrade", "meta"), False, False, 6)
+            self.upd_list.show_all()
+
+    def watch(self, path, cb):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mon = Gio.File.new_for_path(str(path)).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+
+        def changed(_m, _f, _o, ev):
+            if ev in (Gio.FileMonitorEvent.CHANGES_DONE_HINT, Gio.FileMonitorEvent.CREATED,
+                      Gio.FileMonitorEvent.RENAMED, Gio.FileMonitorEvent.MOVED_IN):
+                GLib.timeout_add(50, lambda: (cb(), False)[1])
+        mon.connect("changed", changed)
+        setattr(self, f"_mon_{path.stem.replace('-', '_')}", mon)
+
+    # ── monitor selection & auto-hide ─────────────────────────────────
+    def target_monitor(self):
+        mons = self.hypr.query("monitors") or []
+        if not mons:
+            return None
+        want = self.conf.get("monitor")
+        for m in mons:
+            if m["name"] == want:
+                return m
+        return min(mons, key=lambda m: (m["id"]))
+
+    def pick_monitor(self):
+        hm = self.target_monitor()
+        self.hmon = hm
+        if not hm:
+            return
+        disp = Gdk.Display.get_default()
+        for i in range(disp.get_n_monitors()):
+            gm = disp.get_monitor(i)
+            g = gm.get_geometry()
+            if (g.x, g.y) == (hm["x"], hm["y"]):
+                GtkLayerShell.set_monitor(self, gm)
+                return
+
+    def on_hypr_event(self, name):
+        if name in ("monitoradded", "monitoraddedv2", "monitorremoved", "monitorremovedv2"):
+            GLib.timeout_add(500, lambda: (self.pick_monitor(), self.update_visibility(), False)[2])
+            return False
+        if name in ("openwindow", "closewindow", "movewindow", "movewindowv2", "workspace",
+                    "workspacev2", "focusedmon", "focusedmonv2", "activespecial",
+                    "activespecialv2", "changefloatingmode", "fullscreen", "moveworkspace",
+                    "moveworkspacev2", "configreloaded"):
+            if not self._pending_vis:
+                self._pending_vis = True
+                GLib.timeout_add(60, self.update_visibility)
+        return False
+
+    def update_visibility(self):
+        self._pending_vis = False
+        if self.peek:
+            self._apply_visible(True)
+            return False
+        mons = self.hypr.query("monitors") or []
+        hm = next((m for m in mons if self.hmon and m["name"] == self.hmon["name"]), None)
+        if not hm:
+            self._apply_visible(True)
+            return False
+        ws = hm.get("activeWorkspace", {}).get("id")
+        special = hm.get("specialWorkspace", {}).get("id", 0)
+        clients = self.hypr.query("clients") or []
+        busy = special != 0 or any(
+            c.get("workspace", {}).get("id") == ws and c.get("mapped", True)
+            and not c.get("hidden", False) for c in clients)
+        self._apply_visible(not busy)
+        return False
+
+    def _apply_visible(self, show):
+        if show == self.visible_state:
+            return
+        self.visible_state = show
+        if show:
+            self.render()
+            self.show()
+        else:
+            self.hide()
+
+    def toggle_peek(self):
+        self.peek = not self.peek
+        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY if self.peek
+                                else GtkLayerShell.Layer.BOTTOM)
+        self.visible_state = None
+        self.update_visibility()
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="dev.forge.desk",
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.desk = None
+
+    def do_command_line(self, cmdline):
+        args = cmdline.get_arguments()[1:]
+        if "--quit" in args:
+            self.quit()
+            return 0
+        if self.desk is None:
+            provider = Gtk.CssProvider()
+            provider.load_from_data(CSS)
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+            self.desk = Desk(self, load_conf())
+            self.hold()
+        elif "--peek" in args:
+            self.desk.toggle_peek()
+        return 0
+
+
+if __name__ == "__main__":
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(__doc__)
+        sys.exit(0)
+    sys.exit(App().run(sys.argv))

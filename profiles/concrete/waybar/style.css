@@ -1,0 +1,117 @@
+/* CONCRETE — waybar
+   One frosted slab, hairline separators, uppercase mono tags.
+   Hyprland blurs the bar (layer_rule "blur-waybar"). */
+
+@define-color bg      rgba(17, 23, 26, 0.74);
+@define-color line    rgba(114, 174, 191, 0.12);
+@define-color fg      #d3e0e3;
+@define-color dim     #6b7d83;
+@define-color teal    #43a092;
+@define-color cyan    #72aebf;
+@define-color oxide   #d08770;
+@define-color red     #bf616a;
+@define-color yellow  #ebcb8b;
+@define-color ink     #141b1f;
+
+* {
+  font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", "Symbols Nerd Font", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+window#waybar {
+  background: @bg;
+  border: 1px solid @line;
+  border-top: 2px solid alpha(@teal, 0.7);
+  color: @fg;
+}
+
+tooltip {
+  background: rgba(17, 23, 26, 0.95);
+  border: 1px solid @line;
+  border-top: 2px solid @teal;
+}
+tooltip label { color: @fg; font-weight: 400; padding: 2px 4px; }
+
+/* every module is a cell separated by a hairline */
+#custom-year, #cpu, #memory, #network, #custom-updates, #pulseaudio,
+#backlight, #battery, #tray {
+  padding: 0 12px;
+  border-left: 1px solid @line;
+  color: @fg;
+}
+
+/* ── left ───────────────────────────────────────────────────────── */
+#custom-mark {
+  background: @teal;
+  color: @ink;
+  font-size: 14px;
+  padding: 0 12px 0 10px;
+}
+#custom-mark:hover { background: @cyan; }
+
+#workspaces { margin: 0 6px 0 0; }
+#workspaces button {
+  color: @dim;
+  background: transparent;
+  padding: 0 9px;
+  margin: 0;
+  border-bottom: 2px solid transparent;
+  transition: none;
+}
+#workspaces button:hover { color: @fg; background: alpha(@cyan, 0.10); }
+#workspaces button.active {
+  color: @ink;
+  background: @fg;
+}
+#workspaces button.urgent { color: @ink; background: @oxide; }
+#workspaces button.empty { color: alpha(@dim, 0.5); }
+
+#window {
+  color: @dim;
+  font-weight: 400;
+  padding: 0 12px;
+  border-left: 1px solid @line;
+}
+window#waybar.empty #window { color: alpha(@dim, 0.4); }
+
+/* ── centre ─────────────────────────────────────────────────────── */
+#clock {
+  color: @fg;
+  font-weight: 800;
+  letter-spacing: 1px;
+  padding: 0 14px;
+}
+
+/* ── right ──────────────────────────────────────────────────────── */
+#custom-year { color: @teal; }
+
+#cpu.warning, #memory.warning, #battery.warning { color: @yellow; }
+#cpu.critical, #memory.critical { color: @oxide; }
+#battery.critical:not(.charging) { color: @ink; background: @red; }
+#battery.charging, #battery.plugged { color: @teal; }
+#network.disconnected { color: @oxide; }
+#pulseaudio.muted { color: @dim; }
+
+#custom-updates.pending  { color: @ink; background: @oxide; }
+#custom-updates.running,
+#custom-updates.checking { color: @ink; background: @cyan; }
+#custom-updates.clean    { color: @dim; }
+
+#tray > .needs-attention { background: @oxide; }
+
+#custom-power {
+  color: @fg;
+  font-size: 13px;
+  padding: 0 13px 0 12px;
+  border-left: 1px solid @line;
+}
+#custom-power:hover { background: @red; color: @ink; }
+
+#cpu:hover, #network:hover, #custom-updates:hover, #pulseaudio:hover,
+#clock:hover { background: alpha(@cyan, 0.10); }

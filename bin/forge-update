@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# forge-update — package update checker / runner used by the desktop widget
+# and waybar.
+#
+#   forge-update check    query repo (checkupdates) + AUR (yay/paru -Qua)
+#                         + flatpak and write ~/.cache/forge/updates.json
+#   forge-update run      open a floating terminal that performs the upgrade
+#   forge-update apply    (internal) the upgrade itself, run inside that terminal
+#   forge-update status   print the state json
+#   forge-update waybar   one-line json for a waybar custom module
+set -uo pipefail
+
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/forge"
+LIST="$CACHE/updates.json"
+STATE="$CACHE/update-state.json"
+LOG="$CACHE/update.log"
+LOCK="$CACHE/update.lock"
+mkdir -p "$CACHE"
+
+aur_helper() {
+  for h in yay paru; do command -v "$h" >/dev/null && { echo "$h"; return; }; done
+}
+
+json_escape() { sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+set_state() { # state message
+  local tmp
+  tmp=$(mktemp "$CACHE/.state.XXXX")
+  printf '{"state":"%s","since":%d,"message":"%s"}\n' "$1" "$(date +%s)" \
+    "$(printf '%s' "${2:-}" | json_escape)" >"$tmp"
+  mv "$tmp" "$STATE"
+}
+
+get_state() { sed -n 's/.*"state":"\([a-z]*\)".*/\1/p' "$STATE" 2>/dev/null; }
+
+# "name old -> new" lines  ->  json array of objects
+to_json_array() { # source
+  local first=1
+  printf '['
+  while read -r name old _ new _; do
+    [[ -z "$name" || -z "$new" ]] && continue
+    ((first)) || printf ','
+    first=0
+    printf '{"name":"%s","old":"%s","new":"%s","source":"%s"}' \
+      "$name" "$old" "$new" "$1"
+  done
+  printf ']'
+}
+
+cmd_check() {
+  exec 9>"$LOCK"
+  flock -n 9 || { echo "another update operation is running" >&2; exit 1; }
+  local prev
+  prev=$(get_state)
+  set_state checking "Querying repositories"
+
+  local repo aur flat="" helper err=""
+  repo=$(checkupdates 2>/dev/null); rc=$?
+  # checkupdates: 0 = updates, 2 = none, anything else = error
+  if ((rc != 0 && rc != 2)); then err="checkupdates failed (offline?)"; repo=""; fi
+
+  helper=$(aur_helper)
+  if [[ -n "$helper" ]]; then
+    aur=$(timeout 60 "$helper" -Qua 2>/dev/null || true)
+  fi
+  if command -v flatpak >/dev/null; then
+    flat=$(timeout 60 flatpak remote-ls --updates --columns=application,version 2>/dev/null \
+      | awk '{print $1" - -> "($2==""?"latest":$2)}' || true)
+  fi
+
+  local tmp
+  tmp=$(mktemp "$CACHE/.updates.XXXX")
+  {
+    printf '{"checked":%d,"error":"%s","repo":' "$(date +%s)" "$err"
+    printf '%s\n' "$repo" | to_json_array repo
+    printf ',"aur":'
+    printf '%s\n' "${aur:-}" | to_json_array aur
+    printf ',"flatpak":'
+    printf '%s\n' "$flat" | to_json_array flatpak
+    printf '}\n'
+  } >"$tmp"
+  mv "$tmp" "$LIST"
+
+  # keep a finished/failed result visible; otherwise go idle
+  if [[ "$prev" == done || "$prev" == failed ]]; then
+    set_state "$prev" "$(sed -n 's/.*"message":"\(.*\)".*/\1/p' "$STATE")"
+  else
+    set_state idle "${err:-Up to date check complete}"
+  fi
+  pkill -RTMIN+8 waybar 2>/dev/null || true
+}
+
+cmd_apply() {
+  exec 9>"$LOCK"
+  if ! flock -n 9; then
+    echo "Another update operation is running — waiting…"
+    flock 9
+  fi
+  local helper
+  helper=$(aur_helper)
+  set_state running "Starting upgrade"
+  : >"$LOG"
+  printf '\e[1;38;2;67;160;146m▌ FORGE // SYSTEM UPDATE\e[0m\n\n'
+
+  local rc=0
+  # `script` keeps a real TTY (progress bars, sudo prompt) while logging.
+  script -q -e -f -c "${helper:-sudo pacman} -Syu" "$LOG" || rc=$?
+  if ((rc == 0)) && command -v flatpak >/dev/null; then
+    script -q -e -f -a -c "flatpak update -y" "$LOG" || rc=$?
+  fi
+
+  if ((rc == 0)); then
+    set_state done "Upgrade finished $(date +%H:%M)"
+    notify-send -a forge -i system-software-update "System updated" "All packages are up to date." 2>/dev/null || true
+  else
+    set_state failed "Upgrade exited with code $rc"
+    notify-send -a forge -u critical "System update failed" "Exit code $rc — see $LOG" 2>/dev/null || true
+  fi
+  flock -u 9
+  exec 9>&-
+  "$0" check >/dev/null 2>&1 &
+
+  printf '\n\e[2mPress any key to close…\e[0m'
+  read -rsn1 _
+}
+
+cmd_run() {
+  if [[ "$(get_state)" == running ]] && pgrep -f "forge-update apply" >/dev/null; then
+    hyprctl dispatch 'hl.dsp.focus({window="class:forge-update"})' >/dev/null 2>&1 || true
+    exit 0
+  fi
+  setsid -f kitty --class forge-update --title "FORGE // SYSTEM UPDATE" "$0" apply >/dev/null 2>&1
+}
+
+cmd_waybar() {
+  local n=0 state
+  if [[ -f "$LIST" ]]; then
+    n=$(grep -o '"name"' "$LIST" | wc -l)
+  fi
+  state=$(get_state)
+  case "$state" in
+    running)  printf '{"text":"UPD ··","class":"running","tooltip":"Upgrade in progress"}\n' ;;
+    checking) printf '{"text":"UPD ··","class":"checking","tooltip":"Checking for updates"}\n' ;;
+    *) if ((n > 0)); then
+         printf '{"text":"UPD %d","class":"pending","tooltip":"%d updates available — click to upgrade"}\n' "$n" "$n"
+       else
+         printf '{"text":"UPD 0","class":"clean","tooltip":"System is up to date"}\n'
+       fi ;;
+  esac
+}
+
+case "${1:-check}" in
+  check)  cmd_check ;;
+  run)    cmd_run ;;
+  apply)  cmd_apply ;;
+  status) cat "$STATE" 2>/dev/null || echo '{"state":"idle","since":0,"message":""}' ;;
+  waybar) cmd_waybar ;;
+  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

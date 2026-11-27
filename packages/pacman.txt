@@ -1,0 +1,56 @@
+# ── compositor & session ────────────────────────────
+hyprland
+hyprpaper
+hypridle
+hyprlock
+xdg-desktop-portal-hyprland
+xdg-desktop-portal-gtk
+polkit
+# ── bar, launcher, notifications ────────────────────
+waybar
+rofi
+mako
+libnotify
+# ── forge tools (python gtk3 layer-shell) ───────────
+python
+python-gobject
+gtk3
+gtk-layer-shell
+pacman-contrib
+util-linux
+iputils
+librsvg
+# ── terminal, shell, editor ─────────────────────────
+kitty
+zsh
+fzf
+neovim
+git
+lazygit
+btop
+base-devel
+# ── system ──────────────────────────────────────────
+networkmanager
+iwd
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+pavucontrol
+brightnessctl
+playerctl
+grim
+slurp
+wl-clipboard
+nemo
+nwg-look
+# ── fonts ───────────────────────────────────────────
+ttf-jetbrains-mono
+ttf-jetbrains-mono-nerd
+ttf-nerd-fonts-symbols
+ttf-droid
+ttf-dejavu
+noto-fonts
+noto-fonts-emoji
+# ── optional extras ─────────────────────────────────
+speedtest-cli

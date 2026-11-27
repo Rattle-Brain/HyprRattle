@@ -1,0 +1,6 @@
+# daemons started when switching to this profile
+waybar
+hyprpaper
+mako
+hypridle
+~/.local/bin/forge-desk

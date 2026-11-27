@@ -1,0 +1,28 @@
+# CONCRETE — notifications (mako)
+font=JetBrains Mono 10
+width=380
+height=160
+margin=14
+padding=14,16
+border-size=1
+border-radius=0
+border-color=#43a09299
+background-color=#11171ae0
+text-color=#d3e0e3
+progress-color=over #43a092
+icons=1
+max-icon-size=40
+default-timeout=6000
+anchor=top-right
+layer=overlay
+format=<b>%s</b>\n<span foreground="#9fb2b8">%b</span>
+
+[urgency=low]
+border-color=#3d4c53
+
+[urgency=critical]
+border-color=#d08770
+default-timeout=0
+
+[app-name=forge]
+border-color=#72aebf

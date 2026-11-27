@@ -1,0 +1,5 @@
+# language toolchains / servers used by the nvim config (optional)
+tree-sitter-cli
+clang
+gopls
+zls

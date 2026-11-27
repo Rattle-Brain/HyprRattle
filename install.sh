@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# install.sh — bootstrap this environment on a fresh Arch Linux install.
+#
+#   git clone <this repo> ~/dotfiles && ~/dotfiles/install.sh
+#
+# options:
+#   --profile NAME   profile to activate (default: concrete)
+#   --no-packages    skip pacman / AUR installation
+#   --no-dev         skip optional dev toolchains (packages/dev.txt)
+#   --no-shell       don't install oh-my-zsh / change login shell
+#   --yes            don't ask for confirmation
+#
+# Safe to re-run: packages use --needed, existing configs are moved to
+# ~/.local/state/forge/backups/<timestamp>/ (never deleted).
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PROFILE=concrete
+PACKAGES=1
+DEV=1
+SHELL_SETUP=1
+YES=0
+
+while (($#)); do
+  case "$1" in
+    --profile) PROFILE="$2"; shift ;;
+    --no-packages) PACKAGES=0 ;;
+    --no-dev) DEV=0 ;;
+    --no-shell) SHELL_SETUP=0 ;;
+    -y|--yes) YES=1 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+t=$'\e[38;2;67;160;146m'; o=$'\e[38;2;208;135;112m'; d=$'\e[2m'; b=$'\e[1m'; z=$'\e[0m'
+step() { printf '\n%s▌ %s%s%s\n' "$t" "$b" "$*" "$z"; }
+note() { printf '%s  %s%s\n' "$d" "$*" "$z"; }
+fail() { printf '%s▌ %s%s\n' "$o" "$*" "$z" >&2; exit 1; }
+
+[[ -f /etc/arch-release ]] || fail "This installer targets Arch Linux."
+[[ $EUID -ne 0 ]] || fail "Run as your normal user (sudo is used where needed)."
+[[ -d "$REPO/profiles/$PROFILE" ]] || fail "Unknown profile '$PROFILE'."
+
+pkglist() { grep -v '^\s*#' "$1" | sed 's/#.*//; /^\s*$/d'; }
+
+printf '\n%s%s▌ FORGE%s  %sdotfiles installer · profile: %s%s\n\n' "$t" "$b" "$z" "$d" "$PROFILE" "$z"
+note "repo      $REPO"
+note "packages  $([[ $PACKAGES == 1 ]] && echo yes || echo skip)   dev: $([[ $DEV == 1 ]] && echo yes || echo skip)   shell: $([[ $SHELL_SETUP == 1 ]] && echo yes || echo skip)"
+if [[ $YES == 0 ]]; then
+  read -rp "  continue? [Y/n] " a
+  [[ -z "$a" || "$a" =~ ^[Yy] ]] || exit 0
+fi
+
+# ── packages ────────────────────────────────────────────────────────
+if [[ $PACKAGES == 1 ]]; then
+  step "pacman packages"
+  sudo pacman -Syu --needed --noconfirm $(pkglist "$REPO/packages/pacman.txt")
+  if [[ $DEV == 1 ]]; then
+    sudo pacman -S --needed --noconfirm $(pkglist "$REPO/packages/dev.txt") || note "some dev packages failed (non-fatal)"
+  fi
+
+  step "AUR helper"
+  if command -v yay >/dev/null || command -v paru >/dev/null; then
+    note "found $(command -v yay || command -v paru)"
+  else
+    tmp=$(mktemp -d)
+    git clone --depth 1 https://aur.archlinux.org/yay-bin.git "$tmp/yay-bin"
+    (cd "$tmp/yay-bin" && makepkg -si --noconfirm)
+    rm -rf "$tmp"
+  fi
+  AUR=$(command -v yay || command -v paru)
+
+  step "AUR packages"
+  "$AUR" -S --needed --noconfirm $(pkglist "$REPO/packages/aur.txt") || note "some AUR packages failed (non-fatal)"
+
+  step "system services"
+  sudo systemctl enable --now NetworkManager.service || true
+fi
+
+# ── shell ───────────────────────────────────────────────────────────
+if [[ $SHELL_SETUP == 1 ]]; then
+  step "zsh + oh-my-zsh"
+  if [[ ! -d "$HOME/.oh-my-zsh" ]]; then
+    RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c \
+      "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
+  else
+    note "oh-my-zsh already installed"
+  fi
+  if [[ "$(getent passwd "$USER" | cut -d: -f7)" != */zsh ]]; then
+    chsh -s "$(command -v zsh)" || note "could not change shell; run: chsh -s $(command -v zsh)"
+  fi
+fi
+
+# ── links & profile ─────────────────────────────────────────────────
+step "linking tools and shared configs"
+"$REPO/forge" link
+
+step "activating profile '$PROFILE'"
+"$REPO/forge" switch "$PROFILE"
+
+# first data for the widgets
+"$HOME/.local/bin/forge-year" --quiet || true
+( "$HOME/.local/bin/forge-update" check >/dev/null 2>&1 & ) || true
+
+# monitors.lua for this machine (only inside a running Hyprland)
+if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && ! -f "$HOME/.config/forge/monitors.lua" ]]; then
+  "$HOME/.local/bin/forge-displays" --generate >/dev/null || true
+fi
+
+step "health check"
+"$REPO/forge" doctor || true
+
+cat <<EOF
+
+${t}${b}done.${z}
+  • log into Hyprland (or run ${b}hyprctl reload${z} if you are already in it)
+  • SUPER+SHIFT+P  arrange monitors        SUPER+D  peek the desk
+  • SUPER+U        run system upgrade      SUPER+R  launcher
+  • ${b}forge switch legacy${z} / ${b}forge switch ${PROFILE}${z} to flip profiles
+EOF

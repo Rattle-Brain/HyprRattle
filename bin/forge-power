@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# forge-power — session menu (rofi)
+set -u
+
+opts=$'LOCK\nSUSPEND\nLOGOUT\nREBOOT\nSHUTDOWN'
+choice=$(printf '%s' "$opts" | rofi -dmenu -i -p "POWER" -no-custom \
+  -theme-str 'window { width: 320px; } listview { lines: 5; } element-icon { size: 0; } inputbar { children: [ "prompt" ]; }') || exit 0
+
+confirm() {
+  [[ $(printf 'NO\nYES' | rofi -dmenu -i -p "$1?" -no-custom \
+    -theme-str 'window { width: 320px; } listview { lines: 2; } inputbar { children: [ "prompt" ]; }') == YES ]]
+}
+
+case "$choice" in
+  LOCK)     loginctl lock-session ;;
+  SUSPEND)  systemctl suspend ;;
+  LOGOUT)
+    if confirm LOGOUT; then
+      hyprctl dispatch 'hl.dsp.exit()' >/dev/null 2>&1 || loginctl terminate-session "${XDG_SESSION_ID:-}"
+    fi ;;
+  REBOOT)   confirm REBOOT && systemctl reboot ;;
+  SHUTDOWN) confirm SHUTDOWN && systemctl poweroff ;;
+esac
