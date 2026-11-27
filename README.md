@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.png" alt="HyprRattle" width="760"></p>
+
 # HyprRattle
 
 An industrial, brutalist Hyprland desktop for Arch Linux. One script takes a fresh install to a fully working desktop, including the terminal, editor, browser and look-and-feel. Everything is installed into your system, so the cloned repo can be deleted afterwards.
