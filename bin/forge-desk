@@ -13,8 +13,12 @@ and comes back when the workspace is empty again.
     forge-desk --quit     stop the running instance
 
 Config: ~/.config/forge/desk.json  (all keys optional)
-    {"monitor": "eDP-1", "anchor": "top-left", "margin": [40, 28],
+    {"monitor": "eDP-1", "margin": [40, 28],
      "ping_host": "1.1.1.1", "update_interval_min": 120}
+
+Layout: clock + system cards (CPU, memory, network, storage) on the left,
+updates + year progress on the right — two separate layer surfaces so the
+middle of the desktop stays click-through.
 """
 import json
 import os
@@ -52,11 +56,14 @@ CSS = b"""
     color: #d3e0e3; text-shadow: none; -gtk-icon-shadow: none; }
 window, .root { background-color: transparent; }
 
-.slab { background-color: rgba(17, 23, 26, 0.74);
-        border: 1px solid rgba(114, 174, 191, 0.13);
-        border-top: 2px solid rgba(114, 174, 191, 0.30);
-        padding: 14px 16px 16px 16px; }
-.slab.alert { border-top-color: #d08770; }
+.root { padding: 4px 10px 14px 10px; }
+.slab { background-color: rgba(20, 27, 31, 0.58);
+        border: 1px solid rgba(114, 174, 191, 0.16);
+        border-radius: 16px;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 6px 14px rgba(0, 0, 0, 0.22);
+        padding: 14px 18px 16px 18px; }
+.slab.alert { border-color: rgba(208, 135, 112, 0.45); }
+.big2 { font-size: 26px; font-weight: 300; color: #e6eef0; }
 
 .idx  { color: #43a092; font-size: 10px; font-weight: 800; margin-right: 10px; }
 .ttl  { color: #7d9096; font-size: 10px; font-weight: 700; letter-spacing: 3px; }
@@ -75,16 +82,16 @@ window, .root { background-color: transparent; }
 .host  { font-size: 10px; letter-spacing: 2px; color: #56676d; }
 .header { padding: 0 2px 6px 2px; }
 
-.pill { font-size: 9px; font-weight: 800; letter-spacing: 2px; padding: 2px 8px;
-        border: 1px solid #3d4c53; color: #9fb2b8; }
+.pill { font-size: 9px; font-weight: 800; letter-spacing: 2px; padding: 2px 10px;
+        border: 1px solid #3d4c53; color: #9fb2b8; border-radius: 999px; }
 .pill.ok      { color: #43a092; border-color: #43a092; }
 .pill.run     { color: #141b1f; background-color: #72aebf; border-color: #72aebf; }
 .pill.warn    { color: #141b1f; background-color: #ebcb8b; border-color: #ebcb8b; }
 .pill.bad     { color: #141b1f; background-color: #bf616a; border-color: #bf616a; }
 
 button.btn { background-image: none; background-color: transparent; box-shadow: none;
-             border: 1px solid rgba(114, 174, 191, 0.35); border-radius: 0;
-             padding: 3px 12px; min-height: 0; min-width: 0; outline: none; }
+             border: 1px solid rgba(114, 174, 191, 0.35); border-radius: 9px;
+             padding: 4px 14px; min-height: 0; min-width: 0; outline: none; }
 button.btn label { font-size: 10px; font-weight: 800; letter-spacing: 2px; color: #9fb2b8; }
 button.btn:hover { background-color: rgba(114, 174, 191, 0.15); }
 button.btn.primary { background-color: #43a092; border-color: #43a092; }
@@ -96,20 +103,20 @@ button.btn:disabled { opacity: 0.35; }
 .pkg-ver  { font-size: 10px; color: #6b7d83; }
 .pkg-new  { font-size: 10px; color: #72aebf; }
 .tag      { font-size: 8px; font-weight: 800; letter-spacing: 1px; color: #141b1f;
-            background-color: #6b7d83; padding: 0 4px; }
+            background-color: #6b7d83; padding: 0 5px; border-radius: 4px; }
 .tag.aur  { background-color: #d08770; }
 .tag.flatpak { background-color: #b48ead; }
 .pkgrow      { padding: 2px 0; border-bottom: 1px solid rgba(114, 174, 191, 0.06); }
 scrolledwindow, viewport { background-color: transparent; border: none; }
 scrollbar { background-color: transparent; border: none; }
-scrollbar slider { background-color: rgba(114, 174, 191, 0.25); border-radius: 0;
+scrollbar slider { background-color: rgba(114, 174, 191, 0.25); border-radius: 3px;
                    min-width: 3px; border: none; }
 """
 
 
 # ════════════════════════════════════════════════════════════ helpers ═══
 def load_conf():
-    conf = {"monitor": None, "anchor": "top-left", "margin": [40, 28],
+    conf = {"monitor": None, "margin": [40, 28],
             "ping_host": "1.1.1.1", "update_interval_min": 120}
     try:
         conf.update(json.loads(CONF_FILE.read_text()))
@@ -400,6 +407,65 @@ class Net:
         run_async([tool, "--simple", "--secure"], got)
 
 
+class Disk:
+    FS = {"ext4", "ext3", "ext2", "btrfs", "xfs", "f2fs", "vfat", "exfat", "ntfs3",
+          "ntfs", "fuseblk", "zfs", "bcachefs", "jfs", "reiserfs"}
+
+    def __init__(self):
+        self.mounts = []
+        self.prev = None
+        self.r = self.w = 0.0
+        self.r_hist = deque([0.0] * 90, maxlen=90)
+        self.w_hist = deque([0.0] * 90, maxlen=90)
+        self.scan()
+
+    def scan(self):
+        seen, out = set(), []
+        for ln in read("/proc/mounts").splitlines():
+            f = ln.split()
+            if len(f) < 3 or f[2] not in self.FS or f[0] in seen:
+                continue
+            mnt = f[1].replace("\\040", " ")
+            try:
+                st = os.statvfs(mnt)
+            except OSError:
+                continue
+            total = st.f_blocks * st.f_frsize
+            if total <= 0:
+                continue
+            used = total - st.f_bfree * st.f_frsize
+            seen.add(f[0])
+            out.append({"mnt": mnt, "dev": f[0], "fs": f[2], "used": used, "total": total,
+                        "pct": 100.0 * used / (used + st.f_bavail * st.f_frsize or 1)})
+        out.sort(key=lambda m: (m["mnt"] != "/", m["mnt"]))
+        self.mounts = out
+
+    @staticmethod
+    def _whole_disks():
+        try:
+            return {n for n in os.listdir("/sys/block")
+                    if not n.startswith(("loop", "ram", "zram", "dm-", "sr"))}
+        except OSError:
+            return set()
+
+    def sample(self):
+        disks = self._whole_disks()
+        rd = wr = 0
+        for ln in read("/proc/diskstats").splitlines():
+            f = ln.split()
+            if len(f) > 9 and f[2] in disks:
+                rd += int(f[5]) * 512
+                wr += int(f[9]) * 512
+        now = time.monotonic()
+        if self.prev:
+            dt = now - self.prev[2] or 1
+            self.r = max(0.0, (rd - self.prev[0]) / dt)
+            self.w = max(0.0, (wr - self.prev[1]) / dt)
+        self.prev = (rd, wr, now)
+        self.r_hist.append(self.r)
+        self.w_hist.append(self.w)
+
+
 # ══════════════════════════════════════════════════════════ drawing ═══
 class Spark(Gtk.DrawingArea):
     """Line + area chart over a deque. Optional second series (dashed)."""
@@ -579,7 +645,7 @@ def button(text, cb, primary=False):
 
 
 class Desk(Gtk.Window):
-    COL_W = 430
+    COL_W = 400
 
     def __init__(self, app, conf):
         super().__init__(application=app)
@@ -593,23 +659,24 @@ class Desk(Gtk.Window):
         self.ustate = {}
         self._last_log_size = -1
 
-        GtkLayerShell.init_for_window(self)
-        GtkLayerShell.set_namespace(self, "forge-desk")
-        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.BOTTOM)
-        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
-        anchor = conf.get("anchor", "top-left")
+        self.disk = Disk()
+        self.right_win = Gtk.Window(application=app)
+        self.wins = (self, self.right_win)
         mx, my = conf.get("margin", [40, 28])
-        for edge, on in (("top", "top" in anchor), ("bottom", "bottom" in anchor),
-                         ("left", "left" in anchor), ("right", "right" in anchor)):
-            e = getattr(GtkLayerShell.Edge, edge.upper())
-            GtkLayerShell.set_anchor(self, e, on)
-            GtkLayerShell.set_margin(self, e, my if edge in ("top", "bottom") else mx)
-
-        screen = Gdk.Screen.get_default()
-        visual = screen.get_rgba_visual()
-        if visual:
-            self.set_visual(visual)
-        self.set_app_paintable(True)
+        visual = Gdk.Screen.get_default().get_rgba_visual()
+        E = GtkLayerShell.Edge
+        for win, side in ((self, E.LEFT), (self.right_win, E.RIGHT)):
+            GtkLayerShell.init_for_window(win)
+            GtkLayerShell.set_namespace(win, "forge-desk")
+            GtkLayerShell.set_layer(win, GtkLayerShell.Layer.BOTTOM)
+            GtkLayerShell.set_keyboard_mode(win, GtkLayerShell.KeyboardMode.NONE)
+            for edge in (E.TOP, E.BOTTOM, E.LEFT, E.RIGHT):
+                GtkLayerShell.set_anchor(win, edge, edge in (E.TOP, side))
+            GtkLayerShell.set_margin(win, E.TOP, my)
+            GtkLayerShell.set_margin(win, side, mx)
+            if visual:
+                win.set_visual(visual)
+            win.set_app_paintable(True)
 
         self.build()
         self.pick_monitor()
@@ -620,6 +687,7 @@ class Desk(Gtk.Window):
         GLib.timeout_add(1000, self.tick)
         GLib.timeout_add_seconds(3, self.tick_ping)
         GLib.timeout_add_seconds(20, self.tick_meta)
+        GLib.timeout_add_seconds(30, self.tick_disk_scan)
         GLib.timeout_add(1000, self.tick_update_state)
         self.tick_ping()
         self.load_year()
@@ -658,21 +726,24 @@ class Desk(Gtk.Window):
         hdr.pack_start(self.host, False, False, 0)
         root.pack_start(hdr, False, False, 0)
 
-        cols = Gtk.Box(spacing=14)
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        left.set_size_request(self.COL_W, -1)
-        right.set_size_request(self.COL_W, -1)
-        cols.pack_start(left, False, False, 0)
-        cols.pack_start(right, False, False, 0)
-        root.pack_start(cols, False, False, 0)
-
-        left.pack_start(self.build_year(), False, False, 0)
-        left.pack_start(self.build_cpu(), False, False, 0)
-        left.pack_start(self.build_mem(), False, False, 0)
-        right.pack_start(self.build_net(), False, False, 0)
-        right.pack_start(self.build_updates(), False, False, 0)
+        # left: 2x2 grid of system cards under the clock
+        grid = Gtk.Grid(column_spacing=14, row_spacing=14, column_homogeneous=True)
+        cards = (self.build_cpu(), self.build_mem(), self.build_net(), self.build_disk())
+        for i, c in enumerate(cards):
+            c.set_size_request(self.COL_W, -1)
+            grid.attach(c, i % 2, i // 2, 1, 1)
+        root.pack_start(grid, False, False, 0)
         root.show_all()
+
+        # right: updates, then year progress
+        rroot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        rroot.get_style_context().add_class("root")
+        upd, year = self.build_updates(), self.build_year()
+        upd.set_size_request(self.COL_W + 40, -1)
+        rroot.pack_start(upd, False, False, 0)
+        rroot.pack_start(year, False, False, 0)
+        self.right_win.add(rroot)
+        rroot.show_all()
 
     def big_value(self):
         row = Gtk.Box(spacing=0)
@@ -685,7 +756,7 @@ class Desk(Gtk.Window):
         return row, v, u
 
     def build_year(self):
-        box, head = card(1, "Year")
+        box, head = card(6, "Year")
         self.year_meta = label("", "meta")
         head.pack_end(self.year_meta, False, False, 0)
         row, self.year_v, u = self.big_value()
@@ -700,7 +771,7 @@ class Desk(Gtk.Window):
         return box
 
     def build_cpu(self):
-        box, head = card(2, "Processor")
+        box, head = card(1, "Processor")
         self.cpu_meta = label("", "meta")
         head.pack_end(self.cpu_meta, False, False, 0)
         row, self.cpu_v, u = self.big_value()
@@ -717,7 +788,7 @@ class Desk(Gtk.Window):
         return box
 
     def build_mem(self):
-        box, head = card(3, "Memory")
+        box, head = card(2, "Memory")
         self.mem_meta = label("", "meta")
         head.pack_end(self.mem_meta, False, False, 0)
         row, self.mem_v, self.mem_u = self.big_value()
@@ -735,14 +806,14 @@ class Desk(Gtk.Window):
         return box
 
     def build_net(self):
-        box, head = card(4, "Network")
+        box, head = card(3, "Network")
         self.net_pill = label("—", "pill")
         head.pack_end(self.net_pill, False, False, 0)
 
         grid = Gtk.Box(spacing=0, homogeneous=True)
-        self.net_down, self.net_down_u = label("0", "big"), label("", "unit")
-        self.net_up, self.net_up_u = label("0", "big"), label("", "unit")
-        self.net_ping, self.net_ping_u = label("—", "big"), label("ms", "unit")
+        self.net_down, self.net_down_u = label("0", "big2"), label("", "unit")
+        self.net_up, self.net_up_u = label("0", "big2"), label("", "unit")
+        self.net_ping, self.net_ping_u = label("—", "big2"), label("ms", "unit")
         for key, v, u, cls in (("DOWN", self.net_down, self.net_down_u, "teal"),
                                ("UP", self.net_up, self.net_up_u, "cyan"),
                                ("PING", self.net_ping, self.net_ping_u, None)):
@@ -752,7 +823,7 @@ class Desk(Gtk.Window):
             if cls:
                 v.get_style_context().add_class(cls)
             u.set_valign(Gtk.Align.END)
-            u.set_margin_bottom(7)
+            u.set_margin_bottom(5)
             r.pack_start(v, False, False, 0)
             r.pack_start(u, False, False, 0)
             col.pack_start(r, False, False, 0)
@@ -782,6 +853,64 @@ class Desk(Gtk.Window):
         else:
             self.speed_btn = None
         return box
+
+    def build_disk(self):
+        box, head = card(4, "Storage")
+        self.disk_meta = label("", "meta")
+        head.pack_end(self.disk_meta, False, False, 0)
+        row, self.disk_v, self.disk_u = self.big_value()
+        self.disk_pct = label("", "mid", xalign=1.0)
+        self.disk_pct.set_valign(Gtk.Align.END)
+        self.disk_pct.set_margin_bottom(5)
+        row.pack_end(self.disk_pct, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        self.disk_bar = SegBar(segments=40, height=12)
+        box.pack_start(self.disk_bar, False, False, 0)
+        self.disk_free, self.disk_dev = label("", "v"), label("", "v")
+        box.pack_start(kv("FREE", self.disk_free), False, False, 0)
+        box.pack_start(kv("DEVICE", self.disk_dev), False, False, 0)
+        self.disk_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.pack_start(self.disk_rows, False, False, 0)
+        self.disk_spark = Spark(self.disk.r_hist, TEAL, height=40,
+                                second=self.disk.w_hist, color2=OXIDE)
+        box.pack_start(self.disk_spark, False, False, 0)
+        self.disk_rw = label("", "v")
+        box.pack_start(kv("READ / WRITE", self.disk_rw), False, False, 0)
+        self._disk_sig = None
+        return box
+
+    def tick_disk_scan(self):
+        self.disk.scan()
+        return True
+
+    def render_disk(self):
+        d = self.disk
+        gib = 1024 ** 3
+        if not d.mounts:
+            return
+        root = d.mounts[0]
+        self.disk_v.set_text(f"{root['used'] / gib:.0f}")
+        self.disk_u.set_text(f"/ {root['total'] / gib:.0f} GiB")
+        self.disk_pct.set_text(f"{root['pct']:.0f}%")
+        self.disk_bar.set(root["pct"] / 100, OXIDE if root["pct"] > 90 else TEAL)
+        self.disk_meta.set_text(f"{root['mnt']} · {root['fs'].upper()} · "
+                                f"{len(d.mounts)} MOUNT{'S' if len(d.mounts) != 1 else ''}")
+        self.disk_free.set_text(f"{(root['total'] - root['used']) / gib:.1f} GiB")
+        self.disk_dev.set_text(root["dev"].replace("/dev/", ""))
+        others = d.mounts[1:4]
+        sig = tuple((m["mnt"], round(m["pct"])) for m in others)
+        if sig != self._disk_sig:
+            self._disk_sig = sig
+            for ch in self.disk_rows.get_children():
+                ch.destroy()
+            for m in others:
+                v = label(f"{m['used'] / gib:.1f} / {m['total'] / gib:.1f} GiB  ·  {m['pct']:.0f}%", "v")
+                self.disk_rows.pack_start(kv(m["mnt"].upper(), v), False, False, 0)
+            self.disk_rows.show_all()
+        rv, ru = human_rate(d.r)
+        wv, wu = human_rate(d.w)
+        self.disk_rw.set_text(f"{rv} {ru}  /  {wv} {wu}")
+        self.disk_spark.queue_draw()
 
     def build_updates(self):
         box, head = card(5, "Updates")
@@ -825,6 +954,7 @@ class Desk(Gtk.Window):
         self.cpu.sample()
         self.mem.sample()
         self.net.sample()
+        self.disk.sample()
         if self.get_visible():
             self.render()
         return True
@@ -902,6 +1032,7 @@ class Desk(Gtk.Window):
         self.net_sig.set_text(f"{n.signal}%" if n.signal is not None else "wired" if n.iface else "—")
         self.net_spark.queue_draw()
         self.ping_spark.queue_draw()
+        self.render_disk()
         if self.speed_btn is not None:
             self.speed_btn.set_sensitive(not n.speedtest_running)
             if n.speedtest_running:
@@ -1093,7 +1224,8 @@ class Desk(Gtk.Window):
             gm = disp.get_monitor(i)
             g = gm.get_geometry()
             if (g.x, g.y) == (hm["x"], hm["y"]):
-                GtkLayerShell.set_monitor(self, gm)
+                for w in self.wins:
+                    GtkLayerShell.set_monitor(w, gm)
                 return
 
     def on_hypr_event(self, name):
@@ -1134,14 +1266,17 @@ class Desk(Gtk.Window):
         self.visible_state = show
         if show:
             self.render()
-            self.show()
+            for w in self.wins:
+                w.show()
         else:
-            self.hide()
+            for w in self.wins:
+                w.hide()
 
     def toggle_peek(self):
         self.peek = not self.peek
-        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY if self.peek
-                                else GtkLayerShell.Layer.BOTTOM)
+        for w in self.wins:
+            GtkLayerShell.set_layer(w, GtkLayerShell.Layer.OVERLAY if self.peek
+                                    else GtkLayerShell.Layer.BOTTOM)
         self.visible_state = None
         self.update_visibility()
 

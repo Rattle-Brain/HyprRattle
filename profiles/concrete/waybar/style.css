@@ -1,9 +1,15 @@
 /* CONCRETE — waybar
-   One frosted slab, hairline separators, uppercase mono tags.
-   Hyprland blurs the bar (layer_rule "blur-waybar"). */
+   Three detached frosted-glass sections, lifted off the wallpaper:
+     left   — flush with the left screen edge,  rounded on the right
+     centre — floating, rounded on both sides
+     right  — flush with the right screen edge, rounded on the left
+   Hyprland blurs them (layer_rule "blur-waybar", ignore_alpha 0.3), so the
+   transparent gaps and the soft shadow stay un-blurred. */
 
-@define-color bg      rgba(17, 23, 26, 0.74);
-@define-color line    rgba(114, 174, 191, 0.12);
+@define-color glass   rgba(20, 27, 31, 0.58);
+@define-color rim     rgba(114, 174, 191, 0.18);
+@define-color hi      rgba(255, 255, 255, 0.07);
+@define-color line    rgba(114, 174, 191, 0.10);
 @define-color fg      #d3e0e3;
 @define-color dim     #6b7d83;
 @define-color teal    #43a092;
@@ -24,61 +30,74 @@
   text-shadow: none;
 }
 
-window#waybar {
-  background: @bg;
-  border: 1px solid @line;
-  border-top: 2px solid alpha(@teal, 0.7);
-  color: @fg;
+window#waybar { background: transparent; color: @fg; }
+
+/* ── the three slabs ────────────────────────────────────────────── */
+.modules-left, .modules-center, .modules-right {
+  background: @glass;
+  border: 1px solid @rim;
+  /* top highlight + soft drop shadow = "lifted" glass */
+  box-shadow: inset 0 1px 0 @hi, 0 4px 8px rgba(0, 0, 0, 0.22);
+  margin-bottom: 8px;
+  padding: 0;
+}
+
+.modules-left {
+  border-left: none;
+  border-radius: 0 16px 16px 0;
+  padding-right: 6px;
+}
+
+.modules-center {
+  border-radius: 16px;
+  padding: 0 6px;
+}
+
+.modules-right {
+  border-right: none;
+  border-radius: 16px 0 0 16px;
+  padding-left: 6px;
 }
 
 tooltip {
-  background: rgba(17, 23, 26, 0.95);
-  border: 1px solid @line;
-  border-top: 2px solid @teal;
+  background: rgba(20, 27, 31, 0.94);
+  border: 1px solid @rim;
+  border-radius: 12px;
 }
-tooltip label { color: @fg; font-weight: 400; padding: 2px 4px; }
-
-/* every module is a cell separated by a hairline */
-#custom-year, #cpu, #memory, #network, #custom-updates, #pulseaudio,
-#backlight, #battery, #tray {
-  padding: 0 12px;
-  border-left: 1px solid @line;
-  color: @fg;
-}
+tooltip label { color: @fg; font-weight: 400; padding: 4px 6px; }
 
 /* ── left ───────────────────────────────────────────────────────── */
 #custom-mark {
-  background: @teal;
-  color: @ink;
-  font-size: 14px;
-  padding: 0 12px 0 10px;
+  color: @teal;
+  font-size: 15px;
+  padding: 0 14px 0 16px;
 }
-#custom-mark:hover { background: @cyan; }
+#custom-mark:hover { color: @cyan; }
 
-#workspaces { margin: 0 6px 0 0; }
+#workspaces { margin: 0 4px; }
 #workspaces button {
   color: @dim;
   background: transparent;
-  padding: 0 9px;
-  margin: 0;
-  border-bottom: 2px solid transparent;
-  transition: none;
+  padding: 0 8px;
+  margin: 6px 2px;
+  border-radius: 9px;
+  transition: all 120ms ease;
 }
-#workspaces button:hover { color: @fg; background: alpha(@cyan, 0.10); }
+#workspaces button:hover { color: @fg; background: alpha(@cyan, 0.12); }
 #workspaces button.active {
   color: @ink;
-  background: @fg;
+  background: @teal;
+  box-shadow: 0 2px 6px rgba(67, 160, 146, 0.35);
 }
-#workspaces button.urgent { color: @ink; background: @oxide; }
 #workspaces button.empty { color: alpha(@dim, 0.5); }
+#workspaces button.active.empty { color: @ink; }
+#workspaces button.urgent { color: @ink; background: @oxide; }
 
 #window {
   color: @dim;
   font-weight: 400;
-  padding: 0 12px;
-  border-left: 1px solid @line;
+  padding: 0 12px 0 10px;
 }
-window#waybar.empty #window { color: alpha(@dim, 0.4); }
 
 /* ── centre ─────────────────────────────────────────────────────── */
 #clock {
@@ -86,9 +105,20 @@ window#waybar.empty #window { color: alpha(@dim, 0.4); }
   font-weight: 800;
   letter-spacing: 1px;
   padding: 0 14px;
+  margin: 5px 0;
+  border-radius: 11px;
 }
+#clock:hover { background: alpha(@cyan, 0.12); }
 
 /* ── right ──────────────────────────────────────────────────────── */
+#custom-year, #cpu, #memory, #network, #custom-updates, #pulseaudio,
+#backlight, #battery, #tray {
+  color: @fg;
+  padding: 0 10px;
+  margin: 6px 1px;
+  border-radius: 9px;
+}
+
 #custom-year { color: @teal; }
 
 #cpu.warning, #memory.warning, #battery.warning { color: @yellow; }
@@ -98,20 +128,22 @@ window#waybar.empty #window { color: alpha(@dim, 0.4); }
 #network.disconnected { color: @oxide; }
 #pulseaudio.muted { color: @dim; }
 
-#custom-updates.pending  { color: @ink; background: @oxide; }
+#custom-updates.pending  { color: @ink; background: alpha(@oxide, 0.9); }
 #custom-updates.running,
 #custom-updates.checking { color: @ink; background: @cyan; }
 #custom-updates.clean    { color: @dim; }
 
-#tray > .needs-attention { background: @oxide; }
+#tray > .needs-attention { background: @oxide; border-radius: 6px; }
 
+#cpu:hover, #network:hover, #custom-updates:hover, #pulseaudio:hover,
+#backlight:hover { background: alpha(@cyan, 0.12); }
+
+/* sits against the right screen edge: no rounding on that side */
 #custom-power {
   color: @fg;
   font-size: 13px;
-  padding: 0 13px 0 12px;
-  border-left: 1px solid @line;
+  padding: 0 16px 0 12px;
+  margin: 6px 0 6px 2px;
+  border-radius: 9px 0 0 9px;
 }
-#custom-power:hover { background: @red; color: @ink; }
-
-#cpu:hover, #network:hover, #custom-updates:hover, #pulseaudio:hover,
-#clock:hover { background: alpha(@cyan, 0.10); }
+#custom-power:hover { background: alpha(@red, 0.85); color: @ink; }

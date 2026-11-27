@@ -9,7 +9,7 @@
 #                                wallpapers and the shared configs (nvim, zsh, …)
 #   forge snapshot <name>        copy the *current* live configs into a new
 #                                profile (handy before experimenting)
-#   forge doctor                 check that dependencies are installed
+#   forge doctor [--fix]         check dependencies (--fix installs missing ones)
 #
 # Anything that is a real directory/file (not one of our symlinks) is moved to
 # ~/.local/state/forge/backups/<timestamp>/ before being replaced — nothing is
@@ -172,32 +172,50 @@ cmd_status() {
 }
 
 cmd_doctor() {
-  local missing=0
-  check() { # cmd package
-    if command -v "$1" >/dev/null; then printf '  %s✓%s %s\n' "$c_teal" "$c_0" "$1"
-    else printf '  %s✗%s %-14s %s(pacman -S %s)%s\n' "$c_red" "$c_0" "$1" "$c_dim" "$2" "$c_0"; missing=1; fi
-  }
-  check Hyprland hyprland; check hyprpaper hyprpaper; check hypridle hypridle
-  check hyprlock hyprlock; check waybar waybar; check kitty kitty; check rofi rofi
-  check mako mako; check notify-send libnotify; check checkupdates pacman-contrib
-  check grim grim; check slurp slurp; check wl-copy wl-clipboard; check nmcli networkmanager
-  check brightnessctl brightnessctl; check playerctl playerctl; check script util-linux
-  check nvim neovim; check zsh zsh; check fzf fzf
-  command -v yay >/dev/null || command -v paru >/dev/null || { warn "no AUR helper (yay/paru)"; missing=1; }
-  python3 - <<'EOF' || missing=1
-import gi
-try:
-    gi.require_version("Gtk", "3.0"); gi.require_version("GtkLayerShell", "0.1")
-    from gi.repository import Gtk, GtkLayerShell
-    print("  \033[38;2;67;160;146m✓\033[0m python gtk3 + gtk-layer-shell")
-except Exception as e:
-    print("  \033[38;2;191;97;106m✗\033[0m python gtk3 / gtk-layer-shell:", e)
-    raise SystemExit(1)
-EOF
-  if fc-list | grep -qi "JetBrainsMono Nerd"; then printf '  %s✓%s JetBrainsMono Nerd Font\n' "$c_teal" "$c_0"
-  else printf '  %s!%s JetBrainsMono Nerd Font %s(pacman -S ttf-jetbrains-mono-nerd)%s\n' "$c_ox" "$c_0" "$c_dim" "$c_0"; fi
-  command -v speedtest-cli >/dev/null || printf '  %s·%s speedtest-cli %s(optional: speed test button)%s\n' "$c_dim" "$c_0" "$c_dim" "$c_0"
-  return $missing
+  local fix=0 need=()
+  [[ "${1:-}" == --fix ]] && fix=1
+  ok()  { printf '  %s✓%s %s\n' "$c_teal" "$c_0" "$1"; }
+  bad() { printf '  %s✗%s %-26s %s(%s)%s\n' "$c_red" "$c_0" "$1" "$c_dim" "$2" "$c_0"; need+=("$2"); }
+  check() { command -v "$1" >/dev/null && ok "$1" || bad "$1" "$2"; }
+
+  check Hyprland hyprland;   check hyprpaper hyprpaper;     check hypridle hypridle
+  check hyprlock hyprlock;   check waybar waybar;           check kitty kitty
+  check rofi rofi;           check mako mako;               check notify-send libnotify
+  check checkupdates pacman-contrib; check grim grim;       check slurp slurp
+  check wl-copy wl-clipboard; check nmcli networkmanager;   check brightnessctl brightnessctl
+  check playerctl playerctl; check script util-linux;       check ping iputils
+  check rsvg-convert librsvg; check nvim neovim;            check zsh zsh
+  check fzf fzf;             check git git;                 check python3 python
+  check wpctl wireplumber
+
+  if python3 -c 'import gi; gi.require_version("Gtk","3.0"); from gi.repository import Gtk' 2>/dev/null; then
+    ok "python gtk3"
+  else bad "python gtk3" python-gobject; need+=(gtk3); fi
+  if python3 -c 'import gi; gi.require_version("GtkLayerShell","0.1"); from gi.repository import GtkLayerShell' 2>/dev/null; then
+    ok "gtk-layer-shell"
+  else bad "gtk-layer-shell" gtk-layer-shell; fi
+  if fc-list : family 2>/dev/null | grep -i "JetBrainsMono Nerd" >/dev/null; then ok "JetBrainsMono Nerd Font"
+  else bad "JetBrainsMono Nerd Font" ttf-jetbrains-mono-nerd; fi
+  if fc-list : family 2>/dev/null | grep -i "JetBrains Mono" >/dev/null; then ok "JetBrains Mono"
+  else bad "JetBrains Mono" ttf-jetbrains-mono; fi
+  command -v speedtest-cli >/dev/null && ok speedtest-cli \
+    || printf '  %s·%s speedtest-cli %s(optional: speed test button)%s\n' "$c_dim" "$c_0" "$c_dim" "$c_0"
+  local aur=1
+  command -v yay >/dev/null || command -v paru >/dev/null || { warn "no AUR helper (yay/paru) — run install.sh"; aur=0; }
+
+  ((${#need[@]})) || { say "all dependencies present"; return $((1 - aur)); }
+  mapfile -t need < <(printf '%s\n' "${need[@]}" | sort -u)
+  if ((fix)); then
+    say "installing missing: ${need[*]}"
+    sudo pacman -S --needed --noconfirm "${need[@]}" || {
+      for p in "${need[@]}"; do sudo pacman -S --needed --noconfirm "$p" || warn "failed: $p"; done
+    }
+    fc-cache -f >/dev/null 2>&1 || true
+  else
+    warn "missing: ${need[*]}"
+    warn "fix with: forge doctor --fix"
+    return 1
+  fi
 }
 
 case "${1:-status}" in
@@ -206,7 +224,7 @@ case "${1:-status}" in
   switch|use) shift; cmd_switch "${1:-}" ;;
   link)     cmd_link ;;
   snapshot) shift; cmd_snapshot "${1:-}" ;;
-  doctor)   cmd_doctor ;;
+  doctor)   shift; cmd_doctor "${1:-}" ;;
   -h|--help|help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command: $1 (see forge help)" ;;
 esac

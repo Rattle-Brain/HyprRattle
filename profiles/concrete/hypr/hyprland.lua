@@ -192,7 +192,7 @@ for _, ns in ipairs({ "waybar", "forge-desk", "rofi", "notifications", "forge-id
         name = "blur-" .. ns,
         match = { namespace = "^" .. ns .. "$" },
         blur = true,
-        ignore_alpha = 0.2,
+        ignore_alpha = 0.3,
     })
 end
 
@@ -221,8 +221,15 @@ hl.window_rule({
 
 hl.window_rule({
     name = "forge-displays",
+    match = { class = "^(forge-displays|dev.forge.displays)$", title = "^Forge Displays$" },
+    size = "1100 620",
+})
+
+-- glass panes: float, rounded (main window + its keep/revert dialog)
+hl.window_rule({
+    name = "forge-displays-glass",
     match = { class = "^(forge-displays|dev.forge.displays)$" },
-    float = true, size = "1100 620", center = true,
+    float = true, center = true, rounding = 18,
 })
 
 hl.window_rule({

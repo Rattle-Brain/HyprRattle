@@ -39,6 +39,7 @@ step() { printf '\n%s▌ %s%s%s\n' "$t" "$b" "$*" "$z"; }
 note() { printf '%s  %s%s\n' "$d" "$*" "$z"; }
 fail() { printf '%s▌ %s%s\n' "$o" "$*" "$z" >&2; exit 1; }
 
+FAILED=()
 [[ -f /etc/arch-release ]] || fail "This installer targets Arch Linux."
 [[ $EUID -ne 0 ]] || fail "Run as your normal user (sudo is used where needed)."
 [[ -d "$REPO/profiles/$PROFILE" ]] || fail "Unknown profile '$PROFILE'."
@@ -54,11 +55,51 @@ if [[ $YES == 0 ]]; then
 fi
 
 # ── packages ────────────────────────────────────────────────────────
+# Only what is missing gets installed: `pacman -T` prints the unsatisfied
+# names from a list. If a batch fails (e.g. one name vanished from the
+# repos), fall back to one-by-one so a single bad entry can't block the rest.
+FAILED=()
+
+missing_from() { # file -> names not yet installed
+  local pk; pk=$(pkglist "$1")
+  [[ -n "$pk" ]] || return 0
+  pacman -T $pk 2>/dev/null || true
+}
+
+install_repo() { # names...
+  (($#)) || return 0
+  note "installing: $*"
+  if ! sudo pacman -S --needed --noconfirm "$@"; then
+    note "batch failed — retrying one by one"
+    for p in "$@"; do
+      sudo pacman -S --needed --noconfirm "$p" || FAILED+=("$p")
+    done
+  fi
+}
+
+install_aur() { # names...
+  (($#)) || return 0
+  note "installing (AUR): $*"
+  if ! "$AUR" -S --needed --noconfirm "$@"; then
+    for p in "$@"; do
+      "$AUR" -S --needed --noconfirm "$p" || FAILED+=("$p (AUR)")
+    done
+  fi
+}
+
 if [[ $PACKAGES == 1 ]]; then
-  step "pacman packages"
-  sudo pacman -Syu --needed --noconfirm $(pkglist "$REPO/packages/pacman.txt")
+  step "prerequisites"
+  command -v sudo >/dev/null || fail "sudo is required (pacman -S sudo, then add yourself to wheel)."
+  sudo -v || fail "sudo authentication failed."
+  sudo pacman -Sy --noconfirm >/dev/null
+  install_repo $(pacman -T git base-devel curl 2>/dev/null || true)
+
+  step "repository packages"
+  mapfile -t need < <(missing_from "$REPO/packages/pacman.txt")
+  if ((${#need[@]})); then install_repo "${need[@]}"; else note "all present"; fi
   if [[ $DEV == 1 ]]; then
-    sudo pacman -S --needed --noconfirm $(pkglist "$REPO/packages/dev.txt") || note "some dev packages failed (non-fatal)"
+    mapfile -t need < <(missing_from "$REPO/packages/dev.txt")
+    ((${#need[@]})) && install_repo "${need[@]}"
   fi
 
   step "AUR helper"
@@ -70,10 +111,11 @@ if [[ $PACKAGES == 1 ]]; then
     (cd "$tmp/yay-bin" && makepkg -si --noconfirm)
     rm -rf "$tmp"
   fi
-  AUR=$(command -v yay || command -v paru)
+  AUR=$(command -v yay || command -v paru) || fail "no AUR helper available"
 
   step "AUR packages"
-  "$AUR" -S --needed --noconfirm $(pkglist "$REPO/packages/aur.txt") || note "some AUR packages failed (non-fatal)"
+  mapfile -t need < <(missing_from "$REPO/packages/aur.txt")
+  if ((${#need[@]})); then install_aur "${need[@]}"; else note "all present"; fi
 
   step "system services"
   sudo systemctl enable --now NetworkManager.service || true
@@ -110,7 +152,15 @@ if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" && ! -f "$HOME/.config/forge/monitor
 fi
 
 step "health check"
-"$REPO/forge" doctor || true
+if [[ $PACKAGES == 1 ]]; then
+  # last line of defence: anything a forge tool needs but is still missing
+  "$REPO/forge" doctor --fix || true
+else
+  "$REPO/forge" doctor || true
+fi
+if ((${#FAILED[@]})); then
+  printf '%s▌ could not install: %s%s\n' "$o" "${FAILED[*]}" "$z"
+fi
 
 cat <<EOF
 
